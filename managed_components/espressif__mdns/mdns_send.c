@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -413,6 +413,7 @@ static bool append_host_question(mdns_out_question_t **questions, const char *ho
     q->service = NULL;
     q->proto = NULL;
     q->domain = MDNS_UTILS_DEFAULT_DOMAIN;
+    q->subtype = NULL;
     q->own_dynamic_memory = false;
     if (question_exists(q, *questions)) {
         mdns_mem_free(q);
@@ -642,6 +643,7 @@ void mdns_priv_create_answer_from_parsed_packet(mdns_parsed_packet_t *parsed_pac
             q->proto = NULL;
             out_question->domain = q->domain;
             q->domain = NULL;
+            out_question->subtype = q->sub ? out_question->host : NULL;
             out_question->next = NULL;
             out_question->own_dynamic_memory = true;
             queueToEnd(mdns_out_question_t, packet->questions, out_question);
@@ -752,7 +754,7 @@ static uint16_t append_question(uint8_t *packet, uint16_t *index, mdns_out_quest
 {
     uint8_t part_length;
 #ifdef CONFIG_MDNS_RESPOND_REVERSE_QUERIES
-    if (q->host && (strstr(q->host, "in-addr") || strstr(q->host, "ip6"))) {
+    if (!q->subtype && q->host && (strstr(q->host, "in-addr") || strstr(q->host, "ip6"))) {
         part_length = append_fqdn_dots(packet, index, q->host, false);
         if (!part_length) {
             return 0;
@@ -760,9 +762,12 @@ static uint16_t append_question(uint8_t *packet, uint16_t *index, mdns_out_quest
     } else
 #endif /* CONFIG_MDNS_RESPOND_REVERSE_QUERIES */
     {
-        const char *str[4];
+        const char *str[5];
         uint8_t str_index = 0;
-        if (q->host) {
+        if (q->subtype) {
+            str[str_index++] = q->subtype;
+            str[str_index++] = MDNS_SUB_STR;
+        } else if (q->host) {
             str[str_index++] = q->host;
         }
         if (q->service) {
@@ -1273,7 +1278,8 @@ static uint8_t append_answer(uint8_t *packet, uint16_t *index, mdns_out_answer_t
                                                                                                   MDNS_IP_PROTOCOL_V4)) {
                 return 0;
             }
-            if (esp_netif_get_ip_info(mdns_priv_get_esp_netif(tcpip_if), &if_ip_info)) {
+            // No IPv4 address (e.g. IPv6-only netif with DHCP client stopped): don't advertise A 0.0.0.0
+            if (esp_netif_get_ip_info(mdns_priv_get_esp_netif(tcpip_if), &if_ip_info) || if_ip_info.ip.addr == 0) {
                 return 0;
             }
             if (append_a_record(packet, index, mdns_priv_get_global_hostname(), if_ip_info.ip.addr, answer->flush, answer->bye) <= 0) {
@@ -1283,7 +1289,7 @@ static uint8_t append_answer(uint8_t *packet, uint16_t *index, mdns_out_answer_t
                 return 1;
             }
             mdns_if_t other_if = mdns_priv_netif_get_other_interface(tcpip_if);
-            if (esp_netif_get_ip_info(mdns_priv_get_esp_netif(other_if), &if_ip_info)) {
+            if (esp_netif_get_ip_info(mdns_priv_get_esp_netif(other_if), &if_ip_info) || if_ip_info.ip.addr == 0) {
                 return 1;
             }
             if (append_a_record(packet, index, mdns_priv_get_global_hostname(), if_ip_info.ip.addr, answer->flush, answer->bye) > 0) {
@@ -1419,6 +1425,7 @@ mdns_tx_packet_t *mdns_priv_create_probe_packet(mdns_if_t tcpip_if, mdns_ip_prot
         q->service = services[i]->service->service;
         q->proto = services[i]->service->proto;
         q->domain = MDNS_UTILS_DEFAULT_DOMAIN;
+        q->subtype = NULL;
         q->own_dynamic_memory = false;
         if (!q->host || question_exists(q, packet->questions)) {
             mdns_mem_free(q);
@@ -1889,7 +1896,7 @@ void mdns_priv_send_action(mdns_action_t *action, mdns_action_subtype_t type)
     }
     if (type == ACTION_RUN) {
         send_packet(action->data.tx_handle.packet);
-    } else if (type == ACTION_CLEANUP) {
-        mdns_priv_free_tx_packet(action->data.tx_handle.packet);
     }
+    // ACTION_CLEANUP: do not free the packet. Until send_packet() unlinks it, the packet is still
+    // in the TX queue, which owns it and frees it (e.g. in mdns_priv_clear_tx_queue())
 }

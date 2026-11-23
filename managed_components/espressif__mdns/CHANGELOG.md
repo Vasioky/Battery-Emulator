@@ -1,5 +1,57 @@
 # Changelog
 
+## [1.15.1](https://github.com/espressif/esp-protocols/commits/mdns-v1.15.1)
+
+### Bug Fixes
+
+- Fix gcc stringop-truncation warning ([7cb5e9db](https://github.com/espressif/esp-protocols/commit/7cb5e9db))
+
+## [1.15.0](https://github.com/espressif/esp-protocols/commits/mdns-v1.15.0)
+
+### Features
+
+- support subtype browsing (RFC 6763 Section 7.1) ([19a0c32c](https://github.com/espressif/esp-protocols/commit/19a0c32c))
+- clean up unsubscribed cache records in defined grace time ([951b9d56](https://github.com/espressif/esp-protocols/commit/951b9d56))
+
+### Bug Fixes
+
+- Fix app partition is nearly full warning in CI ([708a6de2](https://github.com/espressif/esp-protocols/commit/708a6de2))
+- Fix console strict discard-qualifiers warning ([2b7db98a](https://github.com/espressif/esp-protocols/commit/2b7db98a))
+- Don't free a queued TX packet when cleaning up its action ([30c8d501](https://github.com/espressif/esp-protocols/commit/30c8d501))
+- avoid stack overflow in SRV and TXT collision checks ([e594544c](https://github.com/espressif/esp-protocols/commit/e594544c))
+- Require console directly under IDF build system v2 ([6aa13b72](https://github.com/espressif/esp-protocols/commit/6aa13b72))
+- Only depend on console when the CLI is enabled ([4e62c23d](https://github.com/espressif/esp-protocols/commit/4e62c23d))
+
+### Updated
+
+- test(mdns): cover subtype cache expiry and browsing ([c17fb015](https://github.com/espressif/esp-protocols/commit/c17fb015))
+
+## [1.14.1](https://github.com/espressif/esp-protocols/commits/mdns-v1.14.1)
+
+### Bug Fixes
+
+- Fix OOB access in mdns debug logs ([397820ad](https://github.com/espressif/esp-protocols/commit/397820ad))
+
+## [1.14.0](https://github.com/espressif/esp-protocols/commits/mdns-v1.14.0)
+
+### Features
+
+- mdns cache natrual TTL expiration ([be666607](https://github.com/espressif/esp-protocols/commit/be666607))
+- Add subtype-aware local service lookup APIs ([65a3a57b](https://github.com/espressif/esp-protocols/commit/65a3a57b))
+
+### Bug Fixes
+
+- Enable IPv6 on the right interface for GOT_IP6 ([eb5d2f36](https://github.com/espressif/esp-protocols/commit/eb5d2f36))
+- Don't advertise A record with 0.0.0.0 address ([76760948](https://github.com/espressif/esp-protocols/commit/76760948))
+- Distinguish TXT item with no value and empty value in responder ([47f8ab48](https://github.com/espressif/esp-protocols/commit/47f8ab48))
+- Distinguish TXT item with no value and empty value in cache ([95a1f604](https://github.com/espressif/esp-protocols/commit/95a1f604))
+
+### Updated
+
+- test(mdns): update host unit tests for cache expiry ([d9fb726f](https://github.com/espressif/esp-protocols/commit/d9fb726f))
+- test(mdns): Add host unit tests for mdns_browse ([ee59cf7b](https://github.com/espressif/esp-protocols/commit/ee59cf7b))
+- test(mdns): Added host unit tests for mdns_cache ([63be8715](https://github.com/espressif/esp-protocols/commit/63be8715))
+
 ## [1.13.1](https://github.com/espressif/esp-protocols/commits/mdns-v1.13.1)
 
 ### Bug Fixes

@@ -3,6 +3,7 @@
  *
  * SPDX-License-Identifier: Apache-2.0
  */
+#include <stdint.h>
 #include <string.h>
 #include <strings.h>
 #include "esp_check.h"
@@ -13,18 +14,109 @@
 #include "mdns_querier.h"
 #include "mdns_utils.h"
 
+#define MDNS_CACHE_UNSUBSCRIBED_GRACE_SEC 300 // Maximum lifetime of cache records without consumers
+
 static const char *TAG = "mdns_cache";
 
 static mdns_cache_entry_t *s_cache;
+static mdns_cache_expiry_t *s_expiry;
+static bool s_sync_pending;
 
-static inline bool names_equal(const char *a, const char *b)
+static inline int64_t calc_expiration_time_us(uint32_t ttl)
 {
-    return !mdns_utils_str_null_or_empty(a) && !mdns_utils_str_null_or_empty(b) && strcasecmp(a, b) == 0;
+    return esp_timer_get_time() + (int64_t)ttl * MDNS_US_PER_SEC;
 }
 
-static inline bool nullable_names_equal(const char *a, const char *b)
+/**
+ * @brief Insert a new expiry node to the head of `s_expiry` list.
+ *
+ * @note Should call `expiry_schedule` after this function to schedule the node to the correct position in the list.
+ */
+static bool expiry_new(mdns_cache_record_type_t type, mdns_cache_entry_t *entry,
+                       mdns_service_cache_t *service, mdns_cache_addr_t *addr, mdns_cache_subtype_t *subtype)
 {
-    return (mdns_utils_str_null_or_empty(a) && mdns_utils_str_null_or_empty(b)) || names_equal(a, b);
+    mdns_cache_expiry_t *node = mdns_mem_calloc(1, sizeof(mdns_cache_expiry_t));
+    if (!node) {
+        HOOK_MALLOC_FAILED;
+        return false;
+    }
+
+    node->entry = entry;
+    node->service = service;
+    node->addr = addr;
+    node->subtype = subtype;
+    node->record_mask = (mdns_cache_record_mask_t)type;
+    node->queued = false;
+    node->expires_at_us = INT64_MAX;
+    node->next = s_expiry;
+    s_expiry = node;
+    return true;
+}
+
+static void expiry_schedule(mdns_cache_record_mask_t record_mask, mdns_cache_entry_t *entry,
+                            mdns_service_cache_t *service, mdns_cache_addr_t *addr, mdns_cache_subtype_t *subtype)
+{
+    if (!entry || (record_mask == MDNS_CACHE_RECORD_ADDR ? !addr : !service)
+            || (record_mask == MDNS_CACHE_RECORD_SUBTYPE && !subtype)) {
+        return;
+    }
+
+    mdns_cache_expiry_t **link = &s_expiry;
+    mdns_cache_expiry_t *node = NULL;
+    uint32_t ttl = 0;
+
+    while (*link) {
+        mdns_cache_expiry_t *it = *link;
+        if (it->record_mask == record_mask && it->entry == entry
+                && (record_mask == MDNS_CACHE_RECORD_ADDR ? it->addr == addr : it->service == service)
+                && (record_mask != MDNS_CACHE_RECORD_SUBTYPE || it->subtype == subtype)) {
+            node = it;
+            *link = it->next;
+            break;
+        }
+        link = &it->next;
+    }
+
+    if (!node) {
+        ESP_LOGE(TAG, "Cannot find expiry node for cache record");
+        return;
+    }
+
+    switch (record_mask) {
+    case MDNS_CACHE_RECORD_PTR:
+        ttl = service->ptr_ttl;
+        break;
+    case MDNS_CACHE_RECORD_SRV:
+        ttl = service->srv_ttl;
+        break;
+    case MDNS_CACHE_RECORD_TXT:
+        ttl = service->txt_ttl;
+        break;
+    case MDNS_CACHE_RECORD_ADDR:
+        ttl = addr->ttl;
+        break;
+    case MDNS_CACHE_RECORD_SUBTYPE:
+        ttl = subtype->ttl;
+        break;
+    default:
+        mdns_mem_free(node);
+        return;
+    }
+
+    // If expiration time is extended, we can start the traverse from current node; otherwise start from the beginning.
+    const int64_t new_expiration_time_us = ttl == 0 ? 0 : calc_expiration_time_us(ttl);
+    const bool extended = new_expiration_time_us > node->expires_at_us && node->queued;
+    node->expires_at_us = new_expiration_time_us;
+    if (!extended) {
+        link = &s_expiry;
+    }
+
+    while (*link && (*link)->expires_at_us < new_expiration_time_us) {
+        link = &(*link)->next;
+    }
+    node->next = *link;
+    *link = node;
+    node->queued = true;
 }
 
 static bool update_ttl(uint32_t *cached_ttl, uint32_t ttl)
@@ -38,8 +130,8 @@ static bool update_ttl(uint32_t *cached_ttl, uint32_t ttl)
 
 static bool service_match(const mdns_service_cache_t *cache, const char *instance, const char *service, const char *proto)
 {
-    return names_equal(cache->instance_name, instance) && names_equal(cache->service, service)
-           && names_equal(cache->proto, proto);
+    return mdns_utils_str_case_equal(cache->instance_name, instance) && mdns_utils_str_case_equal(cache->service, service)
+           && mdns_utils_str_case_equal(cache->proto, proto);
 }
 
 static bool addr_equal(const esp_ip_addr_t *a, const esp_ip_addr_t *b)
@@ -67,7 +159,7 @@ static bool addr_equal(const esp_ip_addr_t *a, const esp_ip_addr_t *b)
  */
 static bool service_cache_is_empty(const mdns_service_cache_t *service)
 {
-    return service && (!service->ptr_present && !service->srv_present && !service->txt_present);
+    return service && (!service->ptr_present && !service->srv_present && !service->txt_present && !service->subtype_list);
 }
 
 /**
@@ -75,15 +167,16 @@ static bool service_cache_is_empty(const mdns_service_cache_t *service)
  *
  * @param service_entry Service cache entry to mark sync out flags for.
  * @param result Result of the update operation.
- * @param record_type Record type to mark sync out flags for.
- * @param consumer Consumer type to mark sync out flags for.
+ * @param records Record types to mark for notification.
+ * @param consumer Consumer to notify.
  */
 static void service_cache_mark_sync_out(mdns_service_cache_t *service_entry, mdns_cache_update_result_t result,
-                                        mdns_cache_record_type_t record_type, mdns_cache_consumer_mask_t consumer)
+                                        mdns_cache_record_mask_t records, mdns_cache_consumer_mask_t consumer)
 {
     if (service_entry && (result == MDNS_CACHE_ADDED || result == MDNS_CACHE_UPDATED)) {
-        service_entry->sync_records |= (mdns_cache_record_mask_t)record_type;
+        service_entry->sync_records |= records;
         service_entry->sync_consumers |= consumer;
+        s_sync_pending = true;
     }
 }
 
@@ -94,25 +187,21 @@ static void service_cache_mark_sync_out(mdns_service_cache_t *service_entry, mdn
  *
  * @param service_entry Service cache entry to clear sync out flags for.
  * @param consumer Consumer type to clear sync out flags for.
- * @param record_type Record type to clear sync out flags for.
  */
-static void service_cache_clear_sync_out(mdns_service_cache_t *service_entry, mdns_cache_consumer_type_t consumer,
-                                         mdns_cache_record_mask_t records)
+static void service_cache_clear_sync_out(mdns_service_cache_t *service_entry, mdns_cache_consumer_type_t consumer)
 {
     if (!service_entry) {
         return;
     }
 
-    switch (consumer) {
-    case MDNS_CACHE_CONSUMER_BROWSE:
-        service_entry->sync_consumers &= ~(mdns_cache_consumer_mask_t)consumer;
-        break;
-    default:
-        return;
-    }
+    service_entry->sync_consumers &= ~(mdns_cache_consumer_mask_t)consumer;
 
     if (service_entry->sync_consumers == 0) {
         service_entry->sync_records = 0;
+
+        for (mdns_cache_subtype_t *it = service_entry->subtype_list; it; it = it->next) {
+            it->pending_sync = false;
+        }
     }
 }
 
@@ -130,7 +219,7 @@ static mdns_cache_entry_t *cache_find_entry(const char *hostname, const esp_neti
 {
     mdns_cache_entry_t *entry = s_cache;
     while (entry) {
-        if (nullable_names_equal(entry->hostname, hostname) && entry->esp_netif == esp_netif
+        if (mdns_utils_str_case_equal_nullable(entry->hostname, hostname) && entry->esp_netif == esp_netif
                 && entry->ip_protocol == ip_protocol) {
             return entry;
         }
@@ -187,7 +276,7 @@ bool mdns_priv_cache_host_has_service(const char *hostname, const esp_netif_t *e
     }
 
     for (const mdns_service_cache_t *it = entry->service_cache_list; it; it = it->next) {
-        if (names_equal(it->service, service) && names_equal(it->proto, proto)) {
+        if (mdns_utils_str_case_equal(it->service, service) && mdns_utils_str_case_equal(it->proto, proto)) {
             return true;
         }
     }
@@ -200,6 +289,12 @@ static void service_entry_free(mdns_service_cache_t *service_entry)
     mdns_mem_free(service_entry->instance_name);
     mdns_mem_free(service_entry->service);
     mdns_mem_free(service_entry->proto);
+    while (service_entry->subtype_list) {
+        mdns_cache_subtype_t *subtype = service_entry->subtype_list;
+        service_entry->subtype_list = subtype->next;
+        mdns_mem_free(subtype->subtype);
+        mdns_mem_free(subtype);
+    }
     while (service_entry->txt_list) {
         mdns_txt_linked_item_t *txt = service_entry->txt_list;
         service_entry->txt_list = service_entry->txt_list->next;
@@ -330,6 +425,17 @@ static mdns_service_cache_t *cache_add_service(mdns_cache_entry_t *entry, const 
     return service_entry;
 }
 
+/**
+ * @brief Move a service cache from one cache entry to another.
+ *
+ * @param old_entry The old cache entry to move the service from.
+ * @param new_entry The new cache entry to move the service to.
+ * @param cache The service cache to move.
+ *
+ * @return true if the service cache was moved successfully, false otherwise.
+ *
+ * @note This function only moves the service cache and will not create or delete old entries.
+ */
 static bool cache_move_service(mdns_cache_entry_t *old_entry, mdns_cache_entry_t *new_entry, mdns_service_cache_t *cache)
 {
     if (!old_entry || !new_entry || !cache) {
@@ -344,8 +450,11 @@ static bool cache_move_service(mdns_cache_entry_t *old_entry, mdns_cache_entry_t
             cache->next = new_entry->service_cache_list;
             new_entry->service_cache_list = cache;
 
-            if (!old_entry->service_cache_list) {
-                cache_remove_entry(old_entry);
+            // Update the entry pointer for all expiration nodes of the service cache.
+            for (mdns_cache_expiry_t *it = s_expiry; it; it = it->next) {
+                if (it->service == cache) {
+                    it->entry = new_entry;
+                }
             }
             return true;
         }
@@ -356,10 +465,76 @@ static bool cache_move_service(mdns_cache_entry_t *old_entry, mdns_cache_entry_t
     return false;
 }
 
-static bool cache_remove_service(mdns_cache_entry_t *entry, mdns_service_cache_t *service_entry)
+static mdns_cache_update_result_t service_cache_update_subtype(mdns_cache_entry_t *entry, mdns_service_cache_t *service_entry,
+                                                               const char *subtype, uint32_t ttl)
 {
-    if (!entry || !service_entry) {
-        return false;
+    if (!service_entry) {
+        return MDNS_CACHE_ERROR;
+    }
+    if (mdns_utils_str_null_or_empty(subtype)) {
+        return MDNS_CACHE_NO_CHANGE;
+    }
+
+    for (mdns_cache_subtype_t *it = service_entry->subtype_list; it; it = it->next) {
+        if (mdns_utils_str_case_equal(it->subtype, subtype)) {
+            bool changed = update_ttl(&it->ttl, ttl);
+            expiry_schedule(MDNS_CACHE_RECORD_SUBTYPE, entry, service_entry, NULL, it);
+            if (!changed) {
+                return MDNS_CACHE_NO_CHANGE;
+            }
+            it->pending_sync = true;
+            return MDNS_CACHE_UPDATED;
+        }
+    }
+
+    mdns_cache_subtype_t *subtype_entry = mdns_mem_calloc(1, sizeof(mdns_cache_subtype_t));
+    if (!subtype_entry) {
+        HOOK_MALLOC_FAILED;
+        return MDNS_CACHE_ERROR;
+    }
+    subtype_entry->subtype = mdns_mem_strdup(subtype);
+    if (!subtype_entry->subtype) {
+        HOOK_MALLOC_FAILED;
+        mdns_mem_free(subtype_entry);
+        return MDNS_CACHE_ERROR;
+    }
+
+    subtype_entry->ttl = ttl;
+    if (!expiry_new(MDNS_CACHE_RECORD_SUBTYPE, entry, service_entry, NULL, subtype_entry)) {
+        mdns_mem_free(subtype_entry->subtype);
+        mdns_mem_free(subtype_entry);
+        return MDNS_CACHE_ERROR;
+    }
+    expiry_schedule(MDNS_CACHE_RECORD_SUBTYPE, entry, service_entry, NULL, subtype_entry);
+    subtype_entry->pending_sync = true;
+    subtype_entry->next = service_entry->subtype_list;
+    service_entry->subtype_list = subtype_entry;
+    return MDNS_CACHE_UPDATED;
+}
+
+static mdns_cache_subtype_t *service_cache_find_subtype(const mdns_service_cache_t *service_entry, const char *subtype)
+{
+    if (!service_entry || mdns_utils_str_null_or_empty(subtype)) {
+        return NULL;
+    }
+
+    for (mdns_cache_subtype_t *it = service_entry->subtype_list; it; it = it->next) {
+        if (mdns_utils_str_case_equal(it->subtype, subtype)) {
+            return it;
+        }
+    }
+    return NULL;
+}
+
+const mdns_cache_subtype_t *mdns_priv_cache_service_find_subtype(const mdns_service_cache_t *service, const char *subtype)
+{
+    return service_cache_find_subtype(service, subtype);
+}
+
+static void cache_remove_service_if_empty(mdns_cache_entry_t *entry, mdns_service_cache_t *service_entry)
+{
+    if (!entry || !service_cache_is_empty(service_entry)) {
+        return;
     }
 
     mdns_service_cache_t **service_entry_ptr = &entry->service_cache_list;
@@ -367,53 +542,43 @@ static bool cache_remove_service(mdns_cache_entry_t *entry, mdns_service_cache_t
         if (*service_entry_ptr == service_entry) {
             *service_entry_ptr = service_entry->next;
             service_entry_free(service_entry);
-            if (!entry->service_cache_list) {
-                cache_remove_entry(entry);
-            }
-            return true;
+            cache_remove_entry_if_empty(entry);
+            return;
         }
         service_entry_ptr = &(*service_entry_ptr)->next;
     }
-
-    return false;
 }
 
-/**
- * @brief Remove all service caches by service and proto.
- *
- * @param service       The service name to remove.
- * @param proto         The protocol to remove.
- */
-static void remove_service_caches(const char *service, const char *proto)
+static bool cache_service_has_consumer(const mdns_service_cache_t *service)
 {
-    mdns_cache_entry_t **entry_ptr = &s_cache;
+    return service && mdns_priv_browse_has_service(service->service, service->proto);
+}
 
-    while (*entry_ptr) {
-        mdns_cache_entry_t *entry = *entry_ptr;
-        mdns_service_cache_t **service_ptr = &entry->service_cache_list;
-
-        while (*service_ptr) {
-            mdns_service_cache_t *cache = *service_ptr;
-            if (names_equal(cache->service, service) && names_equal(cache->proto, proto)) {
-                *service_ptr = cache->next;
-                service_entry_free(cache);
-                continue;
+static bool cache_record_has_consumer(const mdns_cache_expiry_t *node)
+{
+    switch (node->record_mask) {
+    case MDNS_CACHE_RECORD_PTR:
+        // Base PTR is only consumed by browses without subtype
+        return node->service && !node->subtype
+               && mdns_priv_browse_has_subtype(node->service->service, node->service->proto, NULL);
+    case MDNS_CACHE_RECORD_SUBTYPE:
+        return node->service && node->subtype
+               && mdns_priv_browse_has_subtype(node->service->service, node->service->proto, node->subtype->subtype);
+    case MDNS_CACHE_RECORD_ADDR:
+        for (const mdns_service_cache_t *it = node->entry->service_cache_list; it; it = it->next) {
+            if (cache_service_has_consumer(it)) {
+                return true;
             }
-            service_ptr = &(*service_ptr)->next;
         }
-
-        if (!entry->service_cache_list) {
-            *entry_ptr = entry->next;
-            cache_entry_free(entry);
-            continue;
-        }
-        entry_ptr = &(*entry_ptr)->next;
+        return false;
+    default:
+        return cache_service_has_consumer(node->service);
     }
 }
 
 mdns_cache_update_result_t mdns_priv_cache_update_ptr(const esp_netif_t *esp_netif, mdns_ip_protocol_t ip_protocol,
                                                       const char *instance, const char *service, const char *proto,
-                                                      uint32_t ttl)
+                                                      const char *subtype, uint32_t ttl)
 {
     if (mdns_utils_str_null_or_empty(instance) || mdns_utils_str_null_or_empty(service)
             || mdns_utils_str_null_or_empty(proto)) {
@@ -425,22 +590,28 @@ mdns_cache_update_result_t mdns_priv_cache_update_ptr(const esp_netif_t *esp_net
                                                              service, proto, &owner_entry);
     mdns_cache_update_result_t result = MDNS_CACHE_NO_CHANGE;
     bool new_service = false;
+    const bool base_ptr_updated = mdns_utils_str_null_or_empty(subtype);
 
     if (ttl == 0) {
         if (!service_entry) {
             return MDNS_CACHE_NO_CHANGE;
         }
 
-        if (service_entry->ptr_present) {
-            // Notify PTR goodbye before the service cache is removed.
-            bool notified = mdns_priv_browse_notify_ptr_goodbye_from_service_cache(owner_entry, service_entry);
-            if (!notified) {
-                ESP_LOGE(TAG, "Failed to notify PTR goodbye");
+        if (base_ptr_updated) {
+            if (!service_entry->ptr_present) {
+                return MDNS_CACHE_NO_CHANGE;
             }
+            service_entry->ptr_ttl = 0;
+            expiry_schedule(MDNS_CACHE_RECORD_PTR, owner_entry, service_entry, NULL, NULL);
+        } else {
+            mdns_cache_subtype_t *subtype_entry = service_cache_find_subtype(service_entry, subtype);
+            if (!subtype_entry) {
+                return MDNS_CACHE_NO_CHANGE;
+            }
+            subtype_entry->ttl = 0;
+            expiry_schedule(MDNS_CACHE_RECORD_SUBTYPE, owner_entry, service_entry, NULL, subtype_entry);
         }
-
-        // A PTR goodbye removes the whole service cache entry.
-        return cache_remove_service(owner_entry, service_entry) ? MDNS_CACHE_REMOVED : MDNS_CACHE_NO_CHANGE;
+        return MDNS_CACHE_UPDATED;
     }
 
     if (!service_entry) {
@@ -458,19 +629,32 @@ mdns_cache_update_result_t mdns_priv_cache_update_ptr(const esp_netif_t *esp_net
         new_service = true;
     }
 
-    bool changed = !service_entry->ptr_present;
-    service_entry->ptr_present = true;
-    changed |= update_ttl(&service_entry->ptr_ttl, ttl);
-
-    if (changed) {
-        result = MDNS_CACHE_UPDATED;
+    if (base_ptr_updated) {
+        if (!service_entry->ptr_present && !expiry_new(MDNS_CACHE_RECORD_PTR, owner_entry, service_entry, NULL, NULL)) {
+            cache_remove_service_if_empty(owner_entry, service_entry);
+            return MDNS_CACHE_ERROR;
+        }
+        bool changed = !service_entry->ptr_present;
+        service_entry->ptr_present = true;
+        changed |= update_ttl(&service_entry->ptr_ttl, ttl);
+        expiry_schedule(MDNS_CACHE_RECORD_PTR, owner_entry, service_entry, NULL, NULL);
+        if (changed) {
+            result = MDNS_CACHE_UPDATED;
+        }
+    } else {
+        result = service_cache_update_subtype(owner_entry, service_entry, subtype, ttl);
+        if (result == MDNS_CACHE_ERROR) {
+            cache_remove_service_if_empty(owner_entry, service_entry);
+            return MDNS_CACHE_ERROR;
+        }
     }
 
     if (new_service) {
         result = MDNS_CACHE_ADDED;
     }
-
-    service_cache_mark_sync_out(service_entry, result, MDNS_CACHE_RECORD_PTR, MDNS_CACHE_CONSUMER_BROWSE);
+    service_cache_mark_sync_out(service_entry, result,
+                                base_ptr_updated ? MDNS_CACHE_RECORD_PTR : MDNS_CACHE_RECORD_SUBTYPE,
+                                MDNS_CACHE_CONSUMER_BROWSE);
     return result;
 }
 
@@ -518,22 +702,12 @@ mdns_cache_update_result_t mdns_priv_cache_update_srv(const esp_netif_t *esp_net
             return MDNS_CACHE_NO_CHANGE;
         }
 
-        service_entry->srv_present = false;
-        service_entry->priority = 0;
-        service_entry->weight = 0;
-        service_entry->port = 0;
         service_entry->srv_ttl = 0;
-
-        if (service_cache_is_empty(service_entry)) {
-            return cache_remove_service(owner_entry, service_entry) ? MDNS_CACHE_REMOVED : MDNS_CACHE_NO_CHANGE;
-        }
-
-        service_cache_mark_sync_out(service_entry, MDNS_CACHE_UPDATED, MDNS_CACHE_RECORD_SRV, MDNS_CACHE_CONSUMER_BROWSE);
-
+        expiry_schedule(MDNS_CACHE_RECORD_SRV, owner_entry, service_entry, NULL, NULL);
         return MDNS_CACHE_UPDATED;
     }
 
-    if (owner_entry && names_equal(owner_entry->hostname, hostname)) {
+    if (owner_entry && mdns_utils_str_case_equal(owner_entry->hostname, hostname)) {
         host_entry = owner_entry;
     } else {
         host_entry = cache_get_or_add_entry(hostname, esp_netif, ip_protocol);
@@ -551,12 +725,29 @@ mdns_cache_update_result_t mdns_priv_cache_update_srv(const esp_netif_t *esp_net
         result = MDNS_CACHE_ADDED;
     } else if (owner_entry != host_entry) {
         if (!cache_move_service(owner_entry, host_entry, service_entry)) {
+            cache_remove_entry_if_empty(host_entry);
             return MDNS_CACHE_ERROR;
         }
         result = MDNS_CACHE_UPDATED;
     }
 
+    if (!service_entry->srv_present) {
+        // If the expiry creation failed, move the service cache back if host_entry is not NULL, otherwise remove the service cache.
+        if (!expiry_new(MDNS_CACHE_RECORD_SRV, host_entry, service_entry, NULL, NULL)) {
+            ESP_LOGE(TAG, "Failed to create SRV expiry");
+            if (owner_entry) {
+                (void)cache_move_service(host_entry, owner_entry, service_entry);
+                cache_remove_entry_if_empty(host_entry);
+            } else {
+                cache_remove_service_if_empty(host_entry, service_entry);
+            }
+            return MDNS_CACHE_ERROR;
+        }
+    }
+    cache_remove_entry_if_empty(owner_entry);
+
     mdns_cache_update_result_t srv_result = service_cache_srv_update(service_entry, priority, weight, port, ttl);
+    expiry_schedule(MDNS_CACHE_RECORD_SRV, host_entry, service_entry, NULL, NULL);
     if (result == MDNS_CACHE_NO_CHANGE) {
         result = srv_result;
     }
@@ -567,7 +758,7 @@ mdns_cache_update_result_t mdns_priv_cache_update_srv(const esp_netif_t *esp_net
 
 static bool txt_item_equal(const mdns_txt_linked_item_t *a, const mdns_txt_linked_item_t *b)
 {
-    if (!a || !b || !names_equal(a->key, b->key)) {
+    if (!a || !b || !mdns_utils_str_case_equal(a->key, b->key)) {
         return false;
     }
     if (a->value_len != b->value_len) {
@@ -657,17 +848,8 @@ mdns_cache_update_result_t mdns_priv_cache_update_txt(const esp_netif_t *esp_net
             return MDNS_CACHE_NO_CHANGE;
         }
 
-        mdns_utils_free_txt_linked_list(service_entry->txt_list);
-        service_entry->txt_list = NULL;
-        service_entry->txt_present = false;
         service_entry->txt_ttl = 0;
-
-        if (service_cache_is_empty(service_entry)) {
-            return cache_remove_service(owner_entry, service_entry) ? MDNS_CACHE_REMOVED : MDNS_CACHE_NO_CHANGE;
-        }
-
-        service_cache_mark_sync_out(service_entry, MDNS_CACHE_UPDATED, MDNS_CACHE_RECORD_TXT, MDNS_CACHE_CONSUMER_BROWSE);
-
+        expiry_schedule(MDNS_CACHE_RECORD_TXT, owner_entry, service_entry, NULL, NULL);
         return MDNS_CACHE_UPDATED;
     }
 
@@ -688,8 +870,17 @@ mdns_cache_update_result_t mdns_priv_cache_update_txt(const esp_netif_t *esp_net
         new_service = true;
     }
 
-    result = service_cache_txt_update(service_entry, txt, ttl);
+    if (!service_entry->txt_present) {
+        if (!expiry_new(MDNS_CACHE_RECORD_TXT, owner_entry, service_entry, NULL, NULL)) {
+            ESP_LOGE(TAG, "Failed to create TXT expiry");
+            cache_remove_service_if_empty(owner_entry, service_entry);
+            mdns_utils_free_txt_linked_list(txt);
+            return MDNS_CACHE_ERROR;
+        }
+    }
 
+    result = service_cache_txt_update(service_entry, txt, ttl);
+    expiry_schedule(MDNS_CACHE_RECORD_TXT, owner_entry, service_entry, NULL, NULL);
     if (new_service) {
         result = MDNS_CACHE_ADDED;
     }
@@ -714,22 +905,12 @@ static mdns_cache_update_result_t cache_update_addr(const esp_netif_t *esp_netif
         }
 
         // Remove addr
-        mdns_cache_addr_t **addr_ptr = &entry->addr_list;
-        while (*addr_ptr) {
-            if (addr_equal(&(*addr_ptr)->addr, addr)) {
-                mdns_cache_addr_t *removed_addr = *addr_ptr;
-                *addr_ptr = removed_addr->next;
-                mdns_mem_free(removed_addr);
-
-                for (mdns_service_cache_t *service = entry->service_cache_list; service; service = service->next) {
-                    service_cache_mark_sync_out(service, MDNS_CACHE_UPDATED, MDNS_CACHE_RECORD_ADDR, MDNS_CACHE_CONSUMER_BROWSE);
-                }
-
-                cache_remove_entry_if_empty(entry);
-
-                return MDNS_CACHE_REMOVED;
+        for (mdns_cache_addr_t *it = entry->addr_list; it; it = it->next) {
+            if (addr_equal(&it->addr, addr)) {
+                it->ttl = 0;
+                expiry_schedule(MDNS_CACHE_RECORD_ADDR, entry, NULL, it, NULL);
+                return MDNS_CACHE_UPDATED;
             }
-            addr_ptr = &(*addr_ptr)->next;
         }
 
         return MDNS_CACHE_NO_CHANGE;
@@ -741,13 +922,16 @@ static mdns_cache_update_result_t cache_update_addr(const esp_netif_t *esp_netif
         return create_if_absent ? MDNS_CACHE_ERROR : MDNS_CACHE_NO_CHANGE;
     }
 
-    mdns_cache_addr_t *addr_entry = entry->addr_list;
-    while (addr_entry) {
-        if (addr_equal(&addr_entry->addr, addr)) {
-            ttl_changed = update_ttl(&addr_entry->ttl, ttl);
+    mdns_cache_addr_t **addr_link = &entry->addr_list;
+    mdns_cache_addr_t *addr_entry = NULL;
+    while (*addr_link) {
+        if (addr_equal(&(*addr_link)->addr, addr)) {
+            addr_entry = *addr_link;
+            ttl_changed = update_ttl(&(*addr_link)->ttl, ttl);
+            expiry_schedule(MDNS_CACHE_RECORD_ADDR, entry, NULL, addr_entry, NULL);
             break;
         }
-        addr_entry = addr_entry->next;
+        addr_link = &(*addr_link)->next;
     }
 
     if (!addr_entry) {
@@ -757,8 +941,16 @@ static mdns_cache_update_result_t cache_update_addr(const esp_netif_t *esp_netif
             cache_remove_entry_if_empty(entry);
             return MDNS_CACHE_ERROR;
         }
+
+        if (!expiry_new(MDNS_CACHE_RECORD_ADDR, entry, NULL, new_addr, NULL)) {
+            ESP_LOGE(TAG, "Failed to create ADDR expiry");
+            mdns_mem_free(new_addr);
+            cache_remove_entry_if_empty(entry);
+            return MDNS_CACHE_ERROR;
+        }
         new_addr->addr = *addr;
         new_addr->ttl = ttl;
+        expiry_schedule(MDNS_CACHE_RECORD_ADDR, entry, NULL, new_addr, NULL);
         new_addr->next = entry->addr_list;
         entry->addr_list = new_addr;
         addr_added = true;
@@ -781,7 +973,134 @@ mdns_cache_update_result_t mdns_priv_cache_update_addr(const esp_netif_t *esp_ne
 mdns_cache_update_result_t mdns_priv_cache_update_existing_addr(const esp_netif_t *esp_netif, mdns_ip_protocol_t ip_protocol,
                                                                 const char *hostname, const esp_ip_addr_t *addr, uint32_t ttl)
 {
-    return cache_update_addr(esp_netif, ip_protocol, hostname, addr, ttl, false);
+    mdns_cache_entry_t *entry = cache_find_entry(hostname, esp_netif, ip_protocol);
+    if (!entry) {
+        return MDNS_CACHE_NO_CHANGE;
+    }
+
+    // Only update ADDR records if consumers exist
+    for (const mdns_service_cache_t *service = entry->service_cache_list; service; service = service->next) {
+        if (mdns_priv_browse_has_service(service->service, service->proto)) {
+            return cache_update_addr(esp_netif, ip_protocol, hostname, addr, ttl, false);
+        }
+    }
+    return MDNS_CACHE_NO_CHANGE;
+}
+
+void mdns_priv_cache_remove_expired_records(int64_t now_us)
+{
+    if (!s_expiry || s_expiry->expires_at_us > now_us) {
+        return;
+    }
+
+    while (s_expiry && s_expiry->expires_at_us <= now_us) {
+        mdns_cache_expiry_t *node = s_expiry;
+        mdns_cache_addr_t *addr = node->addr;
+        mdns_cache_subtype_t *subtype = node->subtype;
+        mdns_cache_entry_t *entry = node->entry;
+        mdns_service_cache_t *service = node->service;
+        mdns_cache_record_mask_t record = node->record_mask;
+        s_expiry = s_expiry->next;
+
+        switch (record) {
+        case MDNS_CACHE_RECORD_PTR:
+            if (!service) {
+                mdns_mem_free(node);
+                continue;
+            }
+            service->ptr_present = false;
+            service->ptr_ttl = 0;
+            if (!mdns_priv_browse_notify_ptr_goodbye_from_service_cache(entry, service, NULL)) {
+                ESP_LOGE(TAG, "Failed to notify PTR expiration");
+            }
+            break;
+        case MDNS_CACHE_RECORD_SUBTYPE: {
+            if (!service || !subtype) {
+                mdns_mem_free(node);
+                continue;
+            }
+            if (!mdns_priv_browse_notify_ptr_goodbye_from_service_cache(entry, service, subtype->subtype)) {
+                ESP_LOGE(TAG, "Failed to notify subtype PTR expiration");
+            }
+            queueDetach(mdns_cache_subtype_t, service->subtype_list, subtype);
+            mdns_mem_free(subtype->subtype);
+            mdns_mem_free(subtype);
+            break;
+        }
+        case MDNS_CACHE_RECORD_SRV:
+            if (!service) {
+                mdns_mem_free(node);
+                continue;
+            }
+            service->srv_present = false;
+            service->priority = 0;
+            service->weight = 0;
+            service->port = 0;
+            service->srv_ttl = 0;
+            break;
+        case MDNS_CACHE_RECORD_TXT:
+            if (!service) {
+                mdns_mem_free(node);
+                continue;
+            }
+            service->txt_present = false;
+            mdns_utils_free_txt_linked_list(service->txt_list);
+            service->txt_list = NULL;
+            service->txt_ttl = 0;
+            break;
+        case MDNS_CACHE_RECORD_ADDR:
+            if (!addr) {
+                mdns_mem_free(node);
+                continue;
+            }
+            queueDetach(mdns_cache_addr_t, entry->addr_list, addr);
+            mdns_mem_free(addr);
+
+            for (mdns_service_cache_t *it = entry->service_cache_list; it; it = it->next) {
+                service_cache_mark_sync_out(it, MDNS_CACHE_UPDATED, MDNS_CACHE_RECORD_ADDR, MDNS_CACHE_CONSUMER_BROWSE);
+            }
+            cache_remove_entry_if_empty(entry);
+            break;
+        }
+
+        if (service && service_cache_is_empty(service)) {
+            cache_remove_service_if_empty(entry, service);
+        } else if ((record & (MDNS_CACHE_RECORD_PTR | MDNS_CACHE_RECORD_SUBTYPE)) == 0) {
+            // PTR removal is already reported through the goodbye path
+            service_cache_mark_sync_out(service, MDNS_CACHE_UPDATED, record, MDNS_CACHE_CONSUMER_BROWSE);
+        }
+        mdns_mem_free(node);
+    }
+}
+
+void mdns_priv_cache_trim_unsubscribed_records(int64_t now_us)
+{
+    const int64_t deadline = now_us + (int64_t)MDNS_CACHE_UNSUBSCRIBED_GRACE_SEC * MDNS_US_PER_SEC;
+    mdns_cache_expiry_t **link = &s_expiry;
+
+    while (*link && (*link)->expires_at_us <= deadline) {
+        link = &(*link)->next;
+    }
+    mdns_cache_expiry_t **insert_link = link;
+
+    // Only scans through nodes with expiry time > deadline
+    // If record has no consumers, move expiry node to insert_link
+    while (*link) {
+        mdns_cache_expiry_t *node = *link;
+        if (cache_record_has_consumer(node)) {
+            link = &node->next;
+            continue;
+        }
+
+        *link = node->next;
+        node->expires_at_us = deadline;
+        node->next = *insert_link;
+        *insert_link = node;
+        if (link == insert_link) {
+            // In case first *link has no consumers, causing link never moves and infinite loop
+            link = &node->next;
+        }
+    }
 }
 
 void mdns_priv_cache_clear(void)
@@ -791,6 +1110,12 @@ void mdns_priv_cache_clear(void)
         s_cache = s_cache->next;
         cache_entry_free(entry);
     }
+    while (s_expiry) {
+        mdns_cache_expiry_t *node = s_expiry;
+        s_expiry = s_expiry->next;
+        mdns_mem_free(node);
+    }
+    s_sync_pending = false;
 }
 
 static bool project_txt(const mdns_txt_linked_item_t *txt_list, mdns_txt_item_t **out_txt, uint8_t **out_value_len,
@@ -827,10 +1152,10 @@ static bool project_txt(const mdns_txt_linked_item_t *txt_list, mdns_txt_item_t 
         ESP_GOTO_ON_FALSE(txt_items[i].key, ESP_ERR_NO_MEM, error, TAG, "Failed to allocate key");
 
         value_len[i] = txt->value_len;
-        if (txt->value_len == 0) {
+        if (!txt->value) {
+            ESP_GOTO_ON_FALSE(txt->value_len == 0, ESP_ERR_INVALID_ARG, cleanup, TAG, "Invalid value");
             continue;
         }
-        ESP_GOTO_ON_FALSE(txt->value, ESP_ERR_INVALID_ARG, cleanup, TAG, "Invalid value");
 
         txt_items[i].value = mdns_mem_calloc(txt->value_len + 1, sizeof(char));
         ESP_GOTO_ON_FALSE(txt_items[i].value, ESP_ERR_NO_MEM, error, TAG, "Failed to allocate value");
@@ -932,6 +1257,11 @@ error:
 
 void mdns_priv_cache_process_sync(void)
 {
+    if (!s_sync_pending) {
+        return;
+    }
+    s_sync_pending = false;
+
     for (mdns_cache_entry_t *entry = s_cache; entry; entry = entry->next) {
         for (mdns_service_cache_t *service = entry->service_cache_list; service; service = service->next) {
             if (service->sync_consumers & MDNS_CACHE_CONSUMER_BROWSE) {
@@ -939,7 +1269,7 @@ void mdns_priv_cache_process_sync(void)
                 if (!mdns_priv_browse_update_from_service_cache(entry, service, records)) {
                     ESP_LOGW(TAG, "Failed to notify browse, dropping sync mark");
                 }
-                service_cache_clear_sync_out(service, MDNS_CACHE_CONSUMER_BROWSE, 0);
+                service_cache_clear_sync_out(service, MDNS_CACHE_CONSUMER_BROWSE);
             }
             // TODO: When resolver is implemented, add resolver sync processing here.
         }
@@ -961,17 +1291,4 @@ bool mdns_priv_cache_notify_browse(mdns_browse_t *browse)
     }
 
     return notified;
-}
-
-void mdns_priv_cache_remove_service_cache_if_unused(const char *service, const char *proto)
-{
-    if (mdns_utils_str_null_or_empty(service) || mdns_utils_str_null_or_empty(proto)) {
-        return;
-    }
-
-    if (mdns_priv_browse_has_service(service, proto)) {
-        return;
-    }
-
-    remove_service_caches(service, proto);
 }
