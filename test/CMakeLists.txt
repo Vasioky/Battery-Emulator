@@ -87,6 +87,8 @@ list(FILTER TEST_SOURCES EXCLUDE REGEX "/build/")
 # silently change what is under test whenever upstream adds a driver.
 add_executable(tests
     ${TEST_SOURCES}
+    # Bench tool, tested against the driver it stands in for
+    ../tools/leaf_battery_simulator/LeafBatterySimulator.cpp
     ../Software/src/devboard/safety/parallel_safety.cpp
     ../Software/src/communication/contactorcontrol/comm_contactorcontrol.cpp
     ../Software/src/communication/precharge_control/precharge_control.cpp
