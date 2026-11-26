@@ -1,0 +1,19 @@
+Ref,Value / part,Side,Note
+U2,ESP-01S (socket 2x4 female),component side (THT),2x4 female header 2.54 mm
+M1,MAX485 module RO/RE/DE/DI (1x4 female),component side (THT),
+M2,MAX485 module VCC/B/A/GND (1x4 female),component side (THT),
+U1,AMS1117-3.3 (SOT-223),copper side (SMD),
+C1,"47uF 16V electrolytic (D5, P2.5)",component side (THT),
+C2,"47uF 16V electrolytic (D5, P2.5)",component side (THT),
+C3,100nF 1206,copper side (SMD),
+R1,1k 1206,copper side (SMD),
+R2,2k 1206 (1.8k-2.2k),copper side (SMD),
+R3,10k 1206,copper side (SMD),
+R4,10k 1206,copper side (SMD),
+JP1,0R 1206 (or wire bridge),copper side (SMD),
+J2,Screw terminal 3P 5.08 (RS485 B A GND),component side (THT),
+J1,Screw terminal 2P 5.08 (GND +12V),component side (THT),
+J3,Pin header 1x2 2.54 (debug log),component side (THT),
+PS1,"LM2596 step-down module, SET TO 5.0 V (4 header pins)",component side (THT),adjust the trimmer to 5.0 V BEFORE soldering it in
+D1,"SS34 Schottky (SMA), reverse polarity protection",copper side (SMD),
+H1-H4,M3 screw 6 mm (self-tapping into the enclosure),,4 pcs

@@ -1,0 +1,3 @@
+shapely>=2.0
+pillow>=10.1
+cadquery>=2.4

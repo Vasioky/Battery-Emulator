@@ -1,0 +1,31 @@
+// Copy this file to config_local.h (same folder) and adjust.
+// config_local.h is git-ignored, so your passwords stay out of the repository.
+// Build BOTH boards with the same file.
+
+// Unique per bridge pair (1..255)
+#define NET_ID 0x5A
+
+// Maintenance AP + /update password (min. 8 characters)
+#define AP_PASSWORD "change-me-123"
+
+// ---- Choose ONE transport ----------------------------------------------------
+
+// Option 1: ESP-NOW only, direct link, router not used (default)
+#define TRANSPORT TRANSPORT_ESPNOW
+#define ESPNOW_CHANNEL 6
+
+// Option 2: home WiFi only (UDP)
+// #define TRANSPORT TRANSPORT_UDP
+
+// Option 3: both at once - ESP-NOW AND home WiFi, works if either one works.
+//           Set ESPNOW_CHANNEL to your router's channel and fix the router on it.
+// #define TRANSPORT TRANSPORT_DUAL
+// #define ESPNOW_CHANNEL 6
+
+// Needed for options 2 and 3
+// #define WIFI_SSID "MyHomeWiFi"
+// #define WIFI_PASSWORD "secret"
+
+// ---- Meter bus, if the DTSU666 is set to something other than 9600 8N1 ----
+// #define METER_BAUD 9600
+// #define METER_SERIAL_CONFIG SERIAL_8N2
