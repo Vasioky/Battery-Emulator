@@ -246,11 +246,13 @@ parts.append(Part("PS1", "LM2596 step-down module, SET TO 5.0 V (4 header pins)"
     Pad("PS1", "IN-", "GND", BCX + BPX, BCY + BPY, "circle", 2.4, 2.4, 1.3),
 ], body=BUCK_MOD, note="adjust the trimmer to 5.0 V BEFORE soldering it in"))
 XE = round(W - 2.6, 3)        # 12 V riser along the right edge
-D1Y = 16.0
-parts.append(Part("D1", "SS34 Schottky (SMA), reverse polarity protection", "bottom", [
-    Pad("D1", "A", "VIN", XE, D1Y - 2.0, "rect", 1.7, 2.5),
-    Pad("D1", "K", "12V", XE, D1Y + 2.0, "rect", 1.7, 2.5),
-], body=rbox(XE, D1Y, 2.8, 4.4)))
+# Reverse polarity protection: any 1 A axial diode (1N4007 / 1N400x / 1N5819 / 1N5822), DO-41, 10.16 mm.
+# Without a diode: solder a wire between the two holes (no protection then!).
+D1A_Y, D1K_Y = 11.5, 21.66
+parts.append(Part("D1", "1N4007 (or 1N5819 / 1N5822 / any 1 A diode), axial, 10.16 mm", "top", [
+    Pad("D1", "A", "VIN", XE, D1A_Y, "circle", 2.4, 2.4, 1.3),
+    Pad("D1", "K", "12V", XE, D1K_Y, "rect", 2.4, 2.4, 1.3),
+], body=rbox(XE, (D1A_Y + D1K_Y) / 2, 2.8, 5.4), note="band (cathode) towards the LM2596 / square pad"))
 
 holes = [(3.5, 3.5, 3.2), (3.5, H - 3.5, 3.2), (W - 3.5, H - 3.5, 3.2), (38.5, 3.5, 3.2)]
 HOLE_KEEPOUT = 3.3
@@ -265,8 +267,8 @@ tracks = [
     ("3V3", POWER, [(15.85, SY[1]), (15.85, SY[3])]),
     ("3V3", POWER, [(15.85, SY[3]), (U1X, SY[3]), (U1X, U1Y)]),
     ("3V3", POWER, [(U1X, SY[3]), C2P]),
-    ("VIN", POWER, [(JP[1], TY), (JP[1], 9.0), (XE, 9.0), (XE, D1Y - 2.0)]),
-    ("12V", POWER, [(XE, D1Y + 2.0), (XE, BUCK_INP[1]), BUCK_INP]),
+    ("VIN", POWER, [(JP[1], TY), (JP[1], 9.0), (XE, 9.0), (XE, D1A_Y)]),
+    ("12V", POWER, [(XE, D1K_Y), (XE, BUCK_INP[1]), BUCK_INP]),
     ("5V", POWER, [BUCK_OUTP, (BUCK_OUTP[0], 38.2)]),
     ("5V", POWER, [(M2X, MYP["T0"]), (M2X, 38.2), C1P]),
     ("5V", POWER, [(U1X - 2.3, 38.2), (U1X - 2.3, U1Y)]),
@@ -672,6 +674,8 @@ for pt in parts:
 mark_top.append(("+", C1P[0] + 2.0, C1P[1] - 0.6, 1.2, "center"))
 mark_top.append(("+", C2P[0] - 2.4, C2P[1] - 0.6, 1.2, "center"))
 mark_lines.append([(x, y) for x, y in ESP_MOD.intersection(BOARD.buffer(-0.8)).exterior.coords])
+for dy in (0.0, 0.25, 0.5):   # D1 cathode band
+    mark_lines.append([(XE - 1.4, (D1A_Y + D1K_Y) / 2 + 1.6 + dy), (XE + 1.4, (D1A_Y + D1K_Y) / 2 + 1.6 + dy)])
 mark_lines.append([(x, y) for x, y in MAX_MOD.exterior.coords])
 mark_lines += text_strokes("<- ANTENNA", 0.8, 19.6, 1.0)
 for i, n in enumerate(["GND", "IO2", "IO0", "RX"]):
@@ -694,6 +698,7 @@ mark_top += [
     ("IN-", BCX + BPX - 2.0, BCY + BPY - 2.9, 1.1, "right"),
     ("LM2596  SET 5.0V FIRST!", BCX, BCY - 0.6, 1.4, "center"),
     ("12V IN", JP[1] - 2.5, TY + 6.2, 1.1, "center"),
+    ("D1", XE - 2.0, (D1A_Y + D1K_Y) / 2 - 0.5, 1.1, "right"),
     ("IO2", 4.6, 17.5, 1.0, "right"), ("GND", 10.0, 17.5, 1.0, "left"),
     ("C1", 10.75, 41.3, 1.0, "center"), ("C2", C2P[0], 26.3, 1.0, "center"),
     ("METERBRIDGE V" + VERSION, 9.0, 9.5, 1.6, "left"),
@@ -715,16 +720,12 @@ for pt in parts:
     xs = [p.x for p in pt.pads]
     ys = [p.y for p in pt.pads]
     cx, cy = W - sum(xs) / len(xs), sum(ys) / len(ys)
-    val = {"U1": "AMS1117", "C3": "100N", "R1": "1K", "R2": "2K", "R3": "10K", "R4": "10K", "JP1": "0R",
-           "D1": "SS34"}[pt.ref]
+    val = {"U1": "AMS1117", "C3": "100N", "R1": "1K", "R2": "2K", "R3": "10K", "R4": "10K", "JP1": "0R"}[pt.ref]
     vertical = (max(ys) - min(ys)) > (max(xs) - min(xs))
     if pt.ref == "U1":
         mark_bot_text.append(("U1 AMS1117", cx, U1Y + 7.8, 1.0, "center"))
     elif pt.ref in ("R3", "R4"):
         mark_bot_text.append((pt.ref, cx, cy - 0.4, 0.8, "center"))   # between the pads
-    elif pt.ref == "D1":
-        mark_bot_text.append(("D1", cx + 2.0, cy - 0.5, 0.9, "left"))
-        mark_bot_text.append(("K", cx + 2.0, cy + 1.6, 0.9, "left"))      # cathode side
     elif pt.ref == "C3":
         mark_bot_text.append(("C3", cx - 1.3, cy - 0.5, 0.9, "right"))
     elif vertical:

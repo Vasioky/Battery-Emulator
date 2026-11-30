@@ -8,7 +8,11 @@
 <polyline points="68.120,70.500 68.120,62.900 57.960,62.900 57.960,70.500 68.120,70.500" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="9.810,55.270 9.810,52.730 4.730,52.730 4.730,55.270 9.810,55.270" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="65.000,23.500 65.000,2.500 22.000,2.500 22.000,23.500 65.000,23.500" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="70.800,58.120 70.800,52.720 68.000,52.720 68.000,58.120 70.800,58.120" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="11.840,37.040 11.840,51.340 0.800,51.340 0.800,37.040 11.840,37.040" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="68.000,53.820 70.800,53.820" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="68.000,53.570 70.800,53.570" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="68.000,53.320 70.800,53.320" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="68.320,48.000 68.320,34.000 24.320,34.000 24.320,48.000 68.320,48.000" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="1.467,51.400 0.800,51.900 1.467,52.400" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="1.883,51.900 2.383,51.900" fill="none" stroke="black" stroke-width="0.1"/>
@@ -173,6 +177,9 @@
 <polyline points="64.730,59.200 64.730,60.300" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="64.547,60.300 64.913,60.300" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="65.463,60.300 65.463,59.200 66.197,60.300 66.197,59.200" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="65.567,55.920 65.567,54.820 66.025,54.820 66.300,55.095 66.300,55.645 66.025,55.920 65.567,55.920" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="66.850,55.003 67.033,54.820 67.033,55.920" fill="none" stroke="black" stroke-width="0.1"/>
+<polyline points="66.850,55.920 67.217,55.920" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="2.100,53.500 2.433,53.500" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="2.267,53.500 2.267,54.500" fill="none" stroke="black" stroke-width="0.1"/>
 <polyline points="2.100,54.500 2.433,54.500" fill="none" stroke="black" stroke-width="0.1"/>

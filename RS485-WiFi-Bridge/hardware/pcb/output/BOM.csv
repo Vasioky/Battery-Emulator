@@ -15,5 +15,5 @@ J2,Screw terminal 3P 5.08 (RS485 B A GND),component side (THT),
 J1,Screw terminal 2P 5.08 (GND +12V),component side (THT),
 J3,Pin header 1x2 2.54 (debug log),component side (THT),
 PS1,"LM2596 step-down module, SET TO 5.0 V (4 header pins)",component side (THT),adjust the trimmer to 5.0 V BEFORE soldering it in
-D1,"SS34 Schottky (SMA), reverse polarity protection",copper side (SMD),
+D1,"1N4007 (or 1N5819 / 1N5822 / any 1 A diode), axial, 10.16 mm",component side (THT),band (cathode) towards the LM2596 / square pad
 H1-H4,M3 screw 6 mm (self-tapping into the enclosure),,4 pcs

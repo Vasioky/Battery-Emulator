@@ -101,7 +101,7 @@ G0 Z2.0
 G1 Z-1.90 F60
 G0 Z2.0
 
-; ---- drill 1.3 mm, 9 holes ----
+; ---- drill 1.3 mm, 11 holes ----
 M5
 G0 Z15
 (MSG, insert 1.3 mm drill and zero Z)
@@ -125,6 +125,14 @@ G0 Z2.0
 G1 Z-1.90 F60
 G0 Z2.0
 G0 X27.000 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X2.600 Y11.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X2.600 Y21.660
 G0 Z2.0
 G1 Z-1.90 F60
 G0 Z2.0

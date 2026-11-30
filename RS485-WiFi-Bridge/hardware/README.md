@@ -10,7 +10,7 @@ pe un **CNC 3018 cu laser și motor**, cu **mască de lipire UV**. Carcasa se im
 ![](enclosure/output/preview_open.png)
 
 * Placă cu un singur strat de cupru (pe spate), **72 × 72 mm**, 4 găuri M3.
-* **Alimentare 12 V** pe J1 → diodă de protecție D1 (SS34) → modulul **step-down LM2596** setat la **5,0 V** → MAX485 și AMS1117 (3,3 V pentru ESP-01).
+* **Alimentare 12 V** pe J1 → diodă de protecție D1 (1N4007) → modulul **step-down LM2596** setat la **5,0 V** → MAX485 și AMS1117 (3,3 V pentru ESP-01).
 * Piesele THT stau pe față: socluri pentru ESP-01 și modulul MAX485, borne, condensatori.
 * Piesele SMD stau pe spate, pe partea cu cupru: AMS1117 (SOT-223) și rezistori/condensatori 1206, ușor de lipit cu ciocanul.
 * ESP-01 iese peste marginea din stânga, deci **antena nu stă deasupra cuprului** și are rază mai bună.
@@ -65,7 +65,7 @@ Placa e desenată pe modulele din poze. Verifică-le pe ale tale **înainte să 
 
 | Material | Observații |
 |---|---|
-| Textolit FR4 simplu placat, 1,6 mm | bucăți de **cel puțin 85 × 85 mm** (placa + 5 mm margine pe fiecare parte) |
+| Textolit FR4 simplu placat, 1,6 mm (merge și dublu placat, vezi §3) | bucăți de **cel puțin 85 × 85 mm** (placa + 5 mm margine pe fiecare parte) |
 | Vopsea spray **neagră mată** | stratul de protecție pe care îl arde laserul |
 | Soluție de corodare | clorură ferică, persulfat de sodiu sau HCl + apă oxigenată |
 | Mască de lipire UV (verde) + lampa UV | + o folie transparentă și un card pentru întins |
@@ -78,7 +78,7 @@ Placa e desenată pe modulele din poze. Verifică-le pe ale tale **înainte să 
 | Ref | Piesă | Unde |
 |---|---|---|
 | PS1 | modul step-down **LM2596** (43 × 21 mm) + 4 pini tată, **setat la 5,0 V** | față |
-| D1 | diodă Schottky **SS34** (SMA; merge și SS14 / SS24) | spate |
+| D1 | orice diodă de 1 A cu fire: **1N4007** (1N4001–1N4007), 1N5819, 1N5822, pas 10,16 mm. Se găsește în orice alimentator vechi. Fără diodă: o sârmă (dar fără protecție la inversare) | față |
 | U2 | soclu mamă 2×4, 2,54 mm (pentru ESP-01S) | față |
 | M1, M2 | 2× soclu mamă 1×4, 2,54 mm (pentru modulul MAX485) | față |
 | J1 | bornă cu șurub 2P, pas 5,08 (GND, **+12V**) | față |
@@ -91,7 +91,7 @@ Placa e desenată pe modulele din poze. Verifică-le pe ale tale **înainte să 
 | R3, R4 | 10 kΩ 1206 | spate |
 | C3 | 100 nF 1206 | spate |
 | JP1 | 0 Ω 1206 **sau o sârmă** lipită peste cele două paduri | spate |
-| — | 4× șurub M3×8 autofiletant (placa) + 4× M3×12 (capacul) | |
+| — | 4× șurub M3×8 autofiletant (placa) + 4× M3×12 (capacul) + 4× M3×10 (adaptorul DIN, opțional) | |
 
 **Programe:** LaserGRBL (pentru laser) și Candle, UGS sau bCNC (pentru motor). LaserGRBL trimite și G-code obișnuit.
 
@@ -128,6 +128,9 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
 1. Taie semifabricatul (≥ 85 × 85 mm), șlefuiește cuprul fin (hârtie 800–1000 sau burete abraziv) și degresează cu
    alcool. Nu mai atinge cuprul cu degetele.
 2. Dă **2 straturi subțiri** de vopsea neagră mată pe cupru. Lasă-le să se usuce bine (după instrucțiunile vopselei).
+   * **Textolit dublu placat:** șlefuiește și degresează ambele fețe, dar vopsește **doar fața cu traseele**. Cealaltă
+     față rămâne cupru gol și se dizolvă complet la corodare (§4). Dacă ajunge vopsea pe ea, șterge-o cu acetonă.
+     Cuprul de pe fața componentelor trebuie să dispară: altfel atinge picioarele pieselor în găuri și le scurtcircuitează.
 3. Montează pe masa CNC un **colțar**: două rigle drepte la 90°, prinse cu șuruburi sau bandă dublu-adezivă,
    peste o placă de sacrificiu.
 4. Pune semifabricatul **cu cuprul în sus**, lipit de colțar, și prinde-l cu bandă.
@@ -154,6 +157,8 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
 5. **Corodează**:
    * clorură ferică încălzită la 40–50 °C, cu agitare, 10–20 min;
    * sau persulfat de sodiu, ~50 °C.
+   * **Dublu placat:** pune mai multă soluție (se dizolvă tot cuprul de pe o față) și întoarce placa din când în
+     când, sau ține-o vertical. Gata când fața de sus e fibră curată, translucidă, și spațiile de jos sunt curate.
 
    Scoate placa când spațiile sunt complet curate. Clătește.
 6. Curăță vopseaua cu acetonă. Verifică cu multimetrul că **nu sunt scurtcircuite** între piste vecine.
@@ -201,12 +206,11 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
 
 0. **Reglează întâi LM2596, separat de placă:** dă-i 12 V pe IN, pune multimetrul pe OUT și rotește trimmerul
    (de multe ori) până citești **5,0 V**. Din fabrică pot ieși și 20 V sau mai mult, iar asta ar arde ESP-ul și MAX485.
-1. **Pe spate (cupru), SMD:** U1 (AMS1117), **D1 (banda / catodul spre marcajul „K”, adică spre modulul LM2596)**,
-   R1–R4, C3, JP1 (rezistor 0 Ω sau sârmă). Urmărește
+1. **Pe spate (cupru), SMD:** U1 (AMS1117), R1–R4, C3, JP1 (rezistor 0 Ω sau sârmă). Urmărește
    [assembly_bottom_smd.png](pcb/output/preview/assembly_bottom_smd.png), care e văzut dinspre cupru:
    * **U1:** radiatorul lat (tab-ul) spre marginea plăcii, cei 3 pini spre interior;
    * R1 = **1k**, R2 = **2k**, R3/R4 = **10k**.
-2. **Pe față, THT, lipite pe partea cu cupru:** J3, soclurile (2×4 pentru ESP, 2× 1×4 pentru MAX485), C1 și C2
+2. **Pe față, THT, lipite pe partea cu cupru:** **D1 (banda diodei în sus, spre LM2596 / padul pătrat, ca în marcaj)**, J3, soclurile (2×4 pentru ESP, 2× 1×4 pentru MAX485), C1 și C2
    (**piciorul lung „+” în padul pătrat**, marcat „+”), bornele J1 și J2, iar la sfârșit **LM2596**:
    4 pini tată în colțurile modulului, cu componentele în sus și IN spre dreapta (IN+ pe padul pătrat).
 
@@ -242,14 +246,31 @@ README-ul principal, §5). După aceea actualizezi din browser (`/update`).
 |---|---|
 | `enclosure/output/enclosure_base.stl` | cutia: se imprimă **cu fundul pe pat**, fără suporturi |
 | `enclosure/output/enclosure_lid.stl` | capacul: e deja întors, **cu fața pe pat** |
+| `enclosure/output/din_rail_adapter.stl` | adaptorul pentru șină DIN: e deja întors, **cârligele în sus**, fără suporturi |
 | `enclosure/output/*.step` | aceleași piese ca solide, pentru Fusion 360 (File → Open) |
-| `enclosure/output/assembly.step` | cutie + placă cu module + capac, la locul lor |
+| `enclosure/output/assembly.step` | cutie + placă cu module + capac + adaptor DIN + o bucată de șină, la locul lor |
 
 * Dimensiuni exterioare ≈ **112 × 89 × 34 mm**, cu urechile de prindere și cu capacul.
 * Material **PETG** (sau ASA): în tablou se încălzește, iar PLA se poate deforma. Straturi de 0,2 mm, 3 pereți, 20–25 % umplere.
 * Placa se prinde în 4 distanțiere cu **M3×8 autofiletante**. Capacul se prinde în cele 4 coloane din colțuri cu **M3×12**.
 * Prin **fanta din față** intră firele la bornele J1 / J2 (cablul de rețea pentru RS485 și alimentarea).
 * Cele **două urechi** de la capete (gaură Ø4,5) servesc la prinderea pe perete / în tablou.
+
+### Prinderea pe șină DIN (TS35)
+
+![](enclosure/output/preview_din_back.png)
+
+* `din_rail_adapter.stl` este o placă de 4 mm care se prinde **pe spatele cutiei** cu **4× M3×10 autofiletante**
+  în cele 4 coloane din colțuri. Cutia are deja găurile de pilot (Ø2,5, adânci de 11 mm) de jos.
+* Șina merge **pe lungimea cutiei**, iar fanta pentru fire ajunge **jos**. Pe spatele adaptorului scrie „SUS / UP”.
+* **Sus** e un cârlig fix. **Jos** e un zăvor cu arc: o lamă care alunecă, ținută de 4 brațe subțiri.
+* **Montare:** agăți cârligul de sus pe marginea de sus a șinei, apoi apeși partea de jos până face clic.
+* **Demontare:** bagi o șurubelniță plată în fanta din urechiușa de jos, tragi zăvorul în jos ~2 mm și ridici
+  cutia de jos.
+* Se imprimă **din PETG** (PLA e casant pentru arc): 0,2 mm, **4 pereți**, 30 % umplere. Planul cu cutia pe pat,
+  cârligele în sus. Buza cârligelor are o consolă de 2 mm care iese bine și fără suporturi.
+* Dacă zăvorul e prea tare sau prea moale, schimbă `BEAM_T` (grosimea brațelor, 1,2 mm) în `generate_enclosure.py`.
+  Pentru o șină cu altă grosime a buzei (unele au 1,5 mm la 15 mm adâncime), schimbă `RAIL_LIP`.
 * Cutia e din plastic, iar antena ESP-01 stă liberă în capătul din stânga. Nu o pune într-o cutie metalică.
 
 ---

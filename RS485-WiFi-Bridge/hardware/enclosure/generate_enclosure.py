@@ -6,7 +6,8 @@ Outputs (./output):
   enclosure_base.stl / .step   print floor down, no supports
   enclosure_lid.stl  / .step   STL is already flipped (top face on the bed)
   pcb_model.step               simplified board with modules, for checking in Fusion 360
-  assembly.step                base + board + lid in place (open it in Fusion 360)
+  din_rail_adapter.stl / .step TS35 DIN rail clip plate, screwed under the base (STL: hooks up)
+  assembly.step                base + board + lid + DIN adapter + rail in place (open it in Fusion 360)
 
 Requirements:  pip install cadquery
 Run:           python generate_enclosure.py
@@ -40,6 +41,19 @@ PILOT = 2.5             # M3 self-tapping screw into PLA/PETG
 LID_HOLE, LID_CB, LID_CB_D = 3.4, 6.2, 1.0
 STANDOFF_R = 3.0
 EAR_L, EAR_W, EAR_T, EAR_HOLE = 9.0, 14.0, 3.0, 4.5
+# DIN rail adapter (TS35 x 7.5, EN 60715), screwed to the bottom of the corner columns
+DIN_T = 4.0             # plate thickness
+DIN_PILOT_D = 11.0      # pilot depth into the columns, from below (M3x10)
+DIN_CB, DIN_CB_D = 6.5, 2.4     # screw head counterbore on the rail side
+RAIL_W, RAIL_LIP, RAIL_H = 35.0, 1.0, 7.5
+HOOK_CLR = 0.3          # hook to rail lip clearance (edge and thickness)
+HOOK_RIB = 2.5          # hook rib width
+HOOK_GRIP = 2.0         # how far the hook lip reaches under the rail lip
+HOOK_DEPTH = 4.0        # hook height below the plate
+LATCH_W = 24.0          # latch slider width (along the rail)
+BEAM_L, BEAM_T = 18.0, 1.2      # latch flexure beams (4 pcs, in the plate plane)
+LATCH_GAP = 2.5         # slider inner end to plate: also the max travel inwards
+TAB_L, TAB_W = 6.0, 14.0        # screwdriver tab sticking out under the box
 
 Z_PCB = FLOOR + STANDOFF                   # board bottom
 Z_PCB_TOP = Z_PCB + PCB_T
@@ -82,6 +96,7 @@ base = base.cut(rbox(cx0, cy0, cx1, cy1, FLOOR, TOP + 1, 1.0))
 for tx, ty in towers:
     base = base.union(cyl(tx, ty, TOWER_R, 0, TOP))
     base = base.cut(cyl(tx, ty, PILOT / 2, TOP - 14, TOP + 1))
+    base = base.cut(cyl(tx, ty, PILOT / 2, -1, DIN_PILOT_D))     # DIN rail adapter screws
 # PCB standoffs
 for h in B["holes"]:
     base = base.union(cyl(h["x"], h["y"], STANDOFF_R, FLOOR - 0.1, Z_PCB))
@@ -113,6 +128,72 @@ lid = lid.cut(cq.Workplane("XY").workplane(offset=TOP + LID_T).center((cx0 + cx1
               .text("MeterBridge", 8, -0.6, kind="bold"))
 lid = lid.cut(cq.Workplane("XY").workplane(offset=TOP + LID_T).center((cx0 + cx1) / 2, (cy0 + cy1) / 2 - 6)
               .text("RS485 <-> WiFi", 5, -0.6))
+
+# =============================================================================
+#  DIN rail adapter (TS35): plate under the base, 4 screws into the corner columns.
+#  Rail runs along X, centred on the box. Fixed hook on the back (y1) side, spring
+#  latch on the front (y0, wire slot) side, which goes downwards in the cabinet.
+#  Printed flat, box side on the bed: hooks point up, no supports.
+#  Coordinates below: u = y - mid_y (across the rail), v = depth under the box (= -z).
+# =============================================================================
+mid_x = (cx0 + cx1) / 2
+px0, px1 = cx0 - TOWER_OFF - TOWER_R, cx1 + TOWER_OFF + TOWER_R
+py0, py1 = cy0 - TOWER_OFF - TOWER_R, cy1 + TOWER_OFF + TOWER_R
+u_min = py0 - mid_y
+edge = RAIL_W / 2                                   # rail lip outer edge
+
+
+def uv_prism(pts_uv, x0, x1):
+    """Profile given in (u, v), extruded along the rail from x0 to x1."""
+    pts = [(mid_y + u, -v) for u, v in pts_uv]
+    return cq.Workplane("YZ").polyline(pts).close().extrude(x1 - x0).translate((x0, 0, 0))
+
+
+def hook(sign, x0, x1):
+    """sign=+1: hook on the +u edge (lip points to -u); sign=-1: mirrored."""
+    r_out, r_in = edge + HOOK_CLR + HOOK_RIB, edge + HOOK_CLR
+    tip = edge - HOOK_GRIP
+    v0, v_lip = DIN_T - 0.5, DIN_T + RAIL_LIP + HOOK_CLR
+    pts = [(r_out, v0), (r_out, DIN_T + HOOK_DEPTH), (edge + 0.5, DIN_T + HOOK_DEPTH),   # 45 deg ramp
+           (tip, v_lip + 0.3), (tip, v_lip), (r_in, v_lip), (r_in, v0)]
+    return uv_prism([(sign * u, v) for u, v in pts], x0, x1)
+
+
+din = rbox(px0, py0, px1, py1, -DIN_T, 0, TOWER_R)
+for tx, ty in towers:
+    din = din.cut(cyl(tx, ty, LID_HOLE / 2, -DIN_T - 1, 1))
+    din = din.cut(cyl(tx, ty, DIN_CB / 2, -DIN_T - 1, -DIN_T + DIN_CB_D))
+# latch window, open to the front edge, then the slider and its 4 flexure beams
+win_x = LATCH_W / 2 + BEAM_L
+slider_u1 = -(edge - HOOK_GRIP) + 1.5                # slider inner end, just past the hook lip tip
+din = din.cut(rbox(mid_x - win_x, py0 - 1, mid_x + win_x, mid_y + slider_u1 + LATCH_GAP, -DIN_T - 1, 1))
+din = din.union(rbox(mid_x - LATCH_W / 2, py0, mid_x + LATCH_W / 2, mid_y + slider_u1, -DIN_T, 0))
+din = din.union(rbox(mid_x - TAB_W / 2, py0 - TAB_L, mid_x + TAB_W / 2, py0 + 1, -DIN_T, 0, 1.5))
+din = din.cut(rbox(mid_x - 4, py0 - TAB_L + 2, mid_x + 4, py0 - TAB_L + 4.5, -DIN_T - 1, 1))   # screwdriver slot
+for bu in (slider_u1 - 3.0, u_min + 6.0):
+    for sx in (-1, 1):
+        a, b = sorted((mid_x + sx * (LATCH_W / 2 - 0.5), mid_x + sx * (win_x + 0.5)))
+        din = din.union(rbox(a, mid_y + bu - BEAM_T / 2, b, mid_y + bu + BEAM_T / 2, -DIN_T, 0))
+din = din.union(hook(+1, mid_x - win_x, mid_x + win_x))
+din = din.union(hook(-1, mid_x - LATCH_W / 2, mid_x + LATCH_W / 2))
+
+
+def back_text(txt, size, x, y):
+    """Engraved on the rail side, readable when looking at the back with the y1 side up."""
+    pl = cq.Plane(origin=(x, y, -DIN_T), xDir=(-1, 0, 0), normal=(0, 0, -1))
+    return cq.Workplane(pl).text(txt, size, -0.6, kind="bold")
+
+
+din = din.cut(back_text("SUS / UP", 5, mid_x, mid_y + 29))
+din = din.cut(back_text("TS35", 5, mid_x, mid_y))
+
+# reference rail (only for the assembly / collision check)
+lip_v = (DIN_T, DIN_T + RAIL_LIP)
+rail_pts = [(-edge, lip_v[0]), (edge, lip_v[0]), (edge, lip_v[1]), (13.5, lip_v[1]), (13.5, DIN_T + RAIL_H),
+            (-13.5, DIN_T + RAIL_H), (-13.5, lip_v[1]), (-edge, lip_v[1])]
+rail = uv_prism(rail_pts, px0 - 20, px1 + 20).cut(
+    uv_prism([(-12.5, lip_v[0] - 1), (12.5, lip_v[0] - 1), (12.5, DIN_T + RAIL_H - RAIL_LIP),
+              (-12.5, DIN_T + RAIL_H - RAIL_LIP)], px0 - 21, px1 + 21))
 
 # =============================================================================
 #  Simplified board model
@@ -151,6 +232,10 @@ for name, solid, _ in parts:
         problems.append(f"{name} sticks out of the cavity")
     if solid.intersect(base).val().Volume() > 1e-3:
         problems.append(f"{name} collides with the base")
+if din.intersect(base).val().Volume() > 1e-3:
+    problems.append("DIN adapter collides with the base")
+if din.intersect(rail).val().Volume() > 1e-3:
+    problems.append("DIN adapter collides with the TS35 rail (latch at rest)")
 
 # =============================================================================
 #  3D printed fit-test plate: same outline and holes as the PCB
@@ -180,6 +265,9 @@ cq.exporters.export(lid, os.path.join(OUT, "enclosure_lid.step"))
 cq.exporters.export(plate, os.path.join(OUT, "pcb_fit_test_plate.stl"), tolerance=0.02, angularTolerance=0.1)
 lid_print = lid.rotate((0, 0, 0), (1, 0, 0), 180).translate((0, 0, TOP + LID_T))
 cq.exporters.export(lid_print, os.path.join(OUT, "enclosure_lid.stl"), tolerance=0.02, angularTolerance=0.1)
+cq.exporters.export(din, os.path.join(OUT, "din_rail_adapter.step"))
+din_print = din.rotate((0, 0, 0), (1, 0, 0), 180)    # box side on the bed, hooks up
+cq.exporters.export(din_print, os.path.join(OUT, "din_rail_adapter.stl"), tolerance=0.02, angularTolerance=0.1)
 
 pcb_asm = cq.Assembly(name="MeterBridge_PCB")
 pcb_asm.add(pcb, name="pcb", color=cq.Color(0.1, 0.45, 0.2))
@@ -191,6 +279,8 @@ asm = cq.Assembly(name="MeterBridge")
 asm.add(base, name="enclosure_base", color=cq.Color(0.85, 0.85, 0.85))
 asm.add(pcb_asm, name="pcb_assembly")
 asm.add(lid, name="enclosure_lid", color=cq.Color(0.6, 0.6, 0.65, 0.5))
+asm.add(din, name="din_rail_adapter", color=cq.Color(0.95, 0.55, 0.1))
+asm.add(rail, name="ts35_rail_reference", color=cq.Color(0.7, 0.7, 0.72))
 asm.export(os.path.join(OUT, "assembly.step"))
 
 bb = base.val().BoundingBox()
