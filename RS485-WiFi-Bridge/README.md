@@ -181,7 +181,13 @@ Minimul recomandat:
 | Router necesar | nu | da | nu, dar dacă există e folosit și el |
 | Dacă routerul cade | merge | contorul „dispare” | merge pe ESP-NOW |
 | Dacă ESP-NOW nu ajunge | nu merge | merge | merge prin router |
-| Pagina de stare | http://192.168.4.1/ (AP propriu) | IP-ul din router | ambele |
+| Pagina de stare | http://192.168.4.1/ (AP propriu) | IP-ul din router sau numele mDNS | ambele |
+
+Când plăcile sunt conectate la router (UDP sau DUAL), le găsești și după nume (mDNS):
+http://meterbridge-inv.local/ și http://meterbridge-mtr.local/. Pe Android browserul uneori nu
+rezolvă `.local`: atunci folosește IP-ul din router.
+
+Jos pe pagina de stare e butonul **Restart**: repornește placa (utilizator și parolă ca la /update).
 
 Pentru `TRANSPORT_DUAL` pui în `config_local.h`:
 

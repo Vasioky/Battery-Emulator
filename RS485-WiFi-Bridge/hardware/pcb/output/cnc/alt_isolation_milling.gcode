@@ -4,8 +4,7 @@
 G21
 G90
 G94
-(MSG, insert V-bit and zero Z)
-M0
+G0 Z5
 M3 S1000
 G4 P2
 G0 Z2.0

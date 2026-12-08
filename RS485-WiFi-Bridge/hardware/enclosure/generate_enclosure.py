@@ -39,6 +39,7 @@ LIP_H, LIP_T, LIP_GAP = 3.0, 1.2, 0.3
 TOWER_R, TOWER_OFF = 4.5, 1.0   # lid screw columns at the outer corners
 PILOT = 2.5             # M3 self-tapping screw into PLA/PETG
 LID_HOLE, LID_CB, LID_CB_D = 3.4, 6.2, 1.0
+RESET_HOLE = 4.0        # lid hole above the reset button (board rev 1.1+)
 STANDOFF_R = 3.0
 EAR_L, EAR_W, EAR_T, EAR_HOLE = 9.0, 14.0, 3.0, 4.5
 # DIN rail adapter (TS35 x 7.5, EN 60715), screwed to the bottom of the corner columns
@@ -124,10 +125,26 @@ lid = lid.union(lip)
 for tx, ty in towers:
     lid = lid.cut(cyl(tx, ty, LID_HOLE / 2, TOP - 5, TOP + LID_T + 1))
     lid = lid.cut(cyl(tx, ty, LID_CB / 2, TOP + LID_T - LID_CB_D, TOP + LID_T + 1))
-lid = lid.cut(cq.Workplane("XY").workplane(offset=TOP + LID_T).center((cx0 + cx1) / 2, (cy0 + cy1) / 2 + 6)
-              .text("MeterBridge", 8, -0.6, kind="bold"))
-lid = lid.cut(cq.Workplane("XY").workplane(offset=TOP + LID_T).center((cx0 + cx1) / 2, (cy0 + cy1) / 2 - 6)
-              .text("RS485 <-> WiFi", 5, -0.6))
+RB = B.get("reset_button")   # board rev 1.1+: poke-through hole above SW1 (press with a pen refill)
+
+
+def lid_text(txt, size, x, y, bold=False):
+    return cq.Workplane("XY").workplane(offset=TOP + LID_T).center(x, y).text(
+        txt, size, -0.6, **({"kind": "bold"} if bold else {}))
+
+
+lid_texts = [lid_text("MeterBridge", 8, (cx0 + cx1) / 2, (cy0 + cy1) / 2 + 6, True),
+             lid_text("RS485 <-> WiFi", 5, (cx0 + cx1) / 2, (cy0 + cy1) / 2 - 6)]
+if RB:
+    keep_out = cyl(RB["x"], RB["y"], RESET_HOLE / 2 + 1.5, TOP, TOP + LID_T + 1)
+    for i, t in enumerate(lid_texts):
+        if t.intersect(keep_out).val().Volume() > 1e-6:     # move that line right of the hole
+            bb = t.val().BoundingBox()
+            lid_texts[i] = t.translate((RB["x"] + RESET_HOLE / 2 + 2.0 - bb.xmin, 0, 0))
+    lid = lid.cut(cyl(RB["x"], RB["y"], RESET_HOLE / 2, TOP - 1, TOP + LID_T + 1))
+    lid_texts.append(lid_text("RST", 3.5, RB["x"], RB["y"] - RESET_HOLE / 2 - 3.0, True))
+for t in lid_texts:
+    lid = lid.cut(t)
 
 # =============================================================================
 #  DIN rail adapter (TS35): plate under the base, 4 screws into the corner columns.

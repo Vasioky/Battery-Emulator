@@ -1,17 +1,41 @@
-; MeterBridge v1.0 - drilling (copper side up)
+; MeterBridge v1.0 - drilling 33 holes, all with the 1.0 mm drill (copper side up)
 ; Origin X0 Y0 = bottom-left corner of the board outline, Z0 = copper surface.
-; Pauses (M0) for every drill change: change the bit, re-zero Z, resume.
+; BEFORE starting: fit the 1.0 mm drill and set Z0 on the copper.
+; Designed bigger (D1, J1, J2, PS1): open them up by hand if a lead does not fit.
 G21
 G90
 G94
-
-; ---- drill 1.0 mm, 22 holes ----
-M5
-G0 Z15
-(MSG, insert 1.0 mm drill and zero Z)
-M0
+G0 Z5
 M3 S1000
 G4 P2
+G0 X6.420 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X11.500 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X16.840 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X21.920 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X27.000 Y5.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X2.600 Y11.500
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
+G0 X2.600 Y21.660
+G0 Z2.0
+G1 Z-1.90 F60
+G0 Z2.0
 G0 X63.460 Y18.000
 G0 Z2.0
 G1 Z-1.90 F60
@@ -97,42 +121,6 @@ G0 Z2.0
 G1 Z-1.90 F60
 G0 Z2.0
 G0 X62.500 Y38.200
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-
-; ---- drill 1.3 mm, 11 holes ----
-M5
-G0 Z15
-(MSG, insert 1.3 mm drill and zero Z)
-M0
-M3 S1000
-G4 P2
-G0 X6.420 Y5.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X11.500 Y5.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X16.840 Y5.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X21.920 Y5.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X27.000 Y5.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X2.600 Y11.500
-G0 Z2.0
-G1 Z-1.90 F60
-G0 Z2.0
-G0 X2.600 Y21.660
 G0 Z2.0
 G1 Z-1.90 F60
 G0 Z2.0

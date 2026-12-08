@@ -70,7 +70,7 @@ Placa e desenată pe modulele din poze. Verifică-le pe ale tale **înainte să 
 | Soluție de corodare | clorură ferică, persulfat de sodiu sau HCl + apă oxigenată |
 | Mască de lipire UV (verde) + lampa UV | + o folie transparentă și un card pentru întins |
 | Acetonă, alcool izopropilic, burete abraziv fin | |
-| Burghie **1,0 mm** și **1,3 mm**, freză **2,0 mm** (pentru contur) | opțional un V-bit 20° (metoda alternativă de frezare) |
+| Burghiu **1,0 mm** (pentru toate găurile), freză **2,0 mm** (pentru contur) | opțional un V-bit 20° (metoda alternativă de frezare) |
 | Placă de sacrificiu (MDF/placaj) + 2 rigle pentru un „colțar” pe masa CNC | ca să pui placa înapoi exact în același loc |
 
 **Piese (pentru fiecare placă):** vezi [pcb/output/BOM.csv](pcb/output/BOM.csv).
@@ -103,10 +103,11 @@ Placa e desenată pe modulele din poze. Verifică-le pe ale tale **înainte să 
 |---|---|---|---|
 | test | `pcb/output/laser/0_power_test.gcode` | laser | o bucată vopsită de probă |
 | 1 | `pcb/output/laser/1_copper_etch_mask.gcode` (sau `.png` / `.svg`) | laser | **cuprul în sus** |
+| 1b | `pcb/output/laser/1b_zero_marks.gcode` (doar cruciulițele; sunt deja incluse în pasul 1) | laser | cuprul în sus, înainte să miști placa |
 | 2 | corodare | — | — |
 | 3 | `pcb/output/laser/3_soldermask_open_pads.gcode` | laser | **cuprul în sus**, după masca UV |
 | 4 | `pcb/output/laser/5_marking_bottom.gcode` (opțional) | laser | cuprul în sus |
-| 5 | `pcb/output/cnc/6_drill.gcode` | motor | cuprul în sus |
+| 5 | `pcb/output/cnc/6_drill.gcode` (toate cele 33 de găuri, burghiu 1,0 mm) | motor | cuprul în sus |
 | 6 | `pcb/output/cnc/7_holes_and_outline.gcode` | motor | cuprul în sus |
 | 7 | `pcb/output/laser/4_marking_top.gcode` | laser | **componentele în sus**, după decupare |
 | alt. | `pcb/output/cnc/alt_isolation_milling.gcode` | motor + V-bit | în loc de pașii 1–2 |
@@ -118,8 +119,15 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
 
 * La joburile cu cuprul în sus (1, 3, 4, 5, 6), originea e colțul semifabricatului **+5 mm pe X și pe Y**.
   Conturul are nevoie de acești 5 mm pentru freză.
-* Joburile 1–6 se fac **fără să schimbi originea**. Salveaz-o ca **G54** (în GRBL rămâne salvată la oprire).
-  Placa se scoate între pași doar pentru corodare și pentru mască, așa că ai nevoie de un **colțar fix** pe masă.
+* **Originea se reface** de fiecare dată când scoți placa, schimbi laserul cu motorul sau oprești CNC-ul.
+
+**Alinierea pe o placă deja corodată** (la fel pentru laser și pentru motor):
+
+1. Adu punctul laserului sau vârful burghiului pe **centrul cruciuliței din stânga-jos** și trimite `G10 L20 P1 X0 Y0`.
+   Cealaltă cruciuliță, din dreapta-sus, e la `X72 Y72`.
+   Dacă placa n-are cruciulițe, folosește **centrul padului pătrat „B”** (jos) și trimite `G10 L20 P1 X27 Y5.5`.
+2. Verifică: la `X66 Y18` trebuie să fie exact pe **padul pătrat de lângă „LOG”**. Dacă e alături, rotește puțin placa
+   și repetă pasul 1.
 
 ---
 
@@ -134,22 +142,22 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
 3. Montează pe masa CNC un **colțar**: două rigle drepte la 90°, prinse cu șuruburi sau bandă dublu-adezivă,
    peste o placă de sacrificiu.
 4. Pune semifabricatul **cu cuprul în sus**, lipit de colțar, și prinde-l cu bandă.
-5. Du capul laserului / motorului la colțul semifabricatului, apoi mută-l **+5 mm pe X și +5 mm pe Y**. Setează
-   originea de lucru (`G10 L20 P1 X0 Y0`, sau „Zero XY” în program).
+5. Pune punctul laserului exact pe **colțul din stânga-jos al semifabricatului** și trimite `G10 L20 P1 X-5 Y-5`.
+   Originea ajunge astfel la 5 mm în interior.
 
 ---
 
 ## 4. Cuprul (laser + corodare)
 
-1. Activează **modul laser în GRBL**: `$32=1`. Focalizează laserul pe suprafața plăcii.
+1. Activează **modul laser în GRBL**: `$32=1` și `$30=1000`. Focalizează laserul pe suprafața plăcii.
 2. **Testul de putere:** rulează `0_power_test.gcode` pe o bucată vopsită de probă. Iese o grilă de 5 × 5 pătrate:
    * coloanele sunt puterea, S200 … S1000;
    * rândurile sunt viteza, F600 … F2500.
 
-   Alege **cea mai mică putere** la care vopseaua dispare complet, fără să ardă până la cupru. Regenerezi apoi cu
-   `--laser-power` și `--laser-feed` (vezi §9), sau înlocuiești în fișier `S1000` și `F1500` cu valorile tale.
+   Alege **cea mai mică putere** la care vopseaua dispare complet și rămâne cupru curat. Regenerezi apoi cu
+   `--laser-power` și `--laser-feed` (vezi §9), sau înlocuiești în fișier `S800` și `F1500` cu valorile tale.
 3. Rulează `1_copper_etch_mask.gcode`. Laserul arde vopseaua **acolo unde cuprul trebuie îndepărtat**: întâi
-   contururile, apoi o umplere cu linii la 0,08 mm. Durează ~10–20 minute.
+   contururile, apoi o umplere cu linii la 0,08 mm. Durează cam o oră.
    * Poți folosi și imaginea `1_copper_etch_mask.png` în LaserGRBL: Import → **dimensiune exactă 72 × 72 mm**,
      negru = laser pornit, originea în colțul stânga-jos.
 4. Șterge ușor reziduul cu un șervețel uscat. Verifică cu o lupă că **toate spațiile dintre piste** sunt curate,
@@ -180,19 +188,22 @@ Fișierele pentru partea cu cupru sunt **deja în oglindă**. Nu le mai oglindi 
    curat și strălucitor.
 6. (Opțional) `5_marking_bottom.gcode`, cu putere mică: scrie pe mască etichetele R1, R2, U1 ….
 
-> **Alternativa cu imprimantă:** tipărește `alt_soldermask_photomask_print.png` la scară 100% pe folie transparentă
-> și pune-o **cu tonerul în jos** pe masca încă neexpusă. Padurile ies negre, adică neexpuse. Expui și speli
+> **Alternativa cu imprimantă:** tipărește `print/soldermask_film_A4.pdf` (4 copii pe o foaie A4, cu pătrat
+> de control de 20 mm) la scară 100% pe folie transparentă și pune-o **cu tonerul în jos** pe masca încă
+> neexpusă, cu cruciulițele peste cele corodate în colțuri. Padurile ies negre, adică neexpuse. Expui și speli
 > masca neîntărită cu alcool sau acetonă.
 
 ---
 
 ## 6. Găuri și decupare (motor)
 
-1. Trece GRBL pe **motor**: `$32=0`. Pune placa de sacrificiu sub textolit. Originea rămâne aceeași, G54.
-2. `6_drill.gcode`: programul se oprește (M0) la fiecare burghiu, întâi **1,0 mm** și apoi **1,3 mm**. Schimbi
-   burghiul, refaci **Z0 pe suprafața cuprului** (cu o foaie de hârtie sau cu sonda) și continui.
-3. `7_holes_and_outline.gcode`: **freză 2,0 mm**. Taie cele 4 găuri M3 și conturul în treceri de 0,4 mm.
-   Lasă **4 punți** (taburi) care țin placa. La sfârșit le tai cu un cuter și șlefuiești marginea.
+1. Oprește CNC-ul, scoate laserul și montează motorul. Trimite **`$32=0`** și `$30=1000`: cu `$32=1` motorul s-ar opri la
+   fiecare deplasare și ar rupe burghiul. Pune placa de sacrificiu sub textolit și refă alinierea din §2.
+2. Pune burghiul de **1,0 mm**, setează Z0 pe cupru (cu o foaie de hârtie: `G10 L20 P1 Z0.1`) și rulează
+   `6_drill.gcode`: toate cele 33 de găuri, fără schimbare de burghiu. Bornele J1/J2, D1 și pinii LM2596 sunt
+   desenate pentru 1,3 mm: încearcă piesele și, unde un picior nu intră, mărește gaura de mână cu un burghiu de 1,3–1,5 mm.
+3. `7_holes_and_outline.gcode`: **freză 2,0 mm**, cu Z0 refăcut. Taie cele 4 găuri M3 și conturul în treceri de 0,2 mm, încet (200 mm/min), ca freza să nu tragă placa de pe bandă.
+   Lasă **4 punți** (taburi) de 0,8 mm grosime care țin placa. La sfârșit le tai cu un cuter și șlefuiești marginea.
 4. (Opțional) **Marcajul pe față:** întoarce placa decupată **cu componentele în sus**, lipită de colțar, și pune
    originea **exact în colțul colțarului** (salveaz-o ca G55). Apoi `$32=1` și `4_marking_top.gcode` cu putere mică.
    Laserul scrie conturul pieselor, numele pinilor ESP-01 și MAX485, „+” la condensatori și „INV [ ] / MTR [ ]”.
@@ -292,11 +303,14 @@ Opțiuni utile pentru `generate_pcb.py`:
 |---|---|---|
 | `--max485-pitch` | 40.64 | distanța dintre șirurile de pini ale modulului MAX485 |
 | `--buck-pitch-x` / `--buck-pitch-y` | 40.0 / 17.8 | distanța dintre găurile modulului LM2596 (IN–OUT / „+”–„−”) |
-| `--laser-power` / `--laser-feed` | 1000 / 1500 | arderea vopselei |
+| `--laser-power` / `--laser-feed` | 800 / 1500 | arderea vopselei |
 | `--mask-power` | 1000 | arderea măștii de pe paduri |
 | `--mark-power` / `--mark-feed` | 400 / 800 | marcajul (text) |
 | `--laser-spot` | 0.08 | distanța dintre liniile de umplere |
 | `--outline-tool` | 2.0 | diametrul frezei pentru contur |
+| `--outline-step` / `--outline-feed` | 0.2 / 200 | adâncimea unei treceri pe contur și viteza |
+| `--tab-thickness` | 0.8 | cât textolit rămâne în fiecare punte |
+| `--drill` | 1.0 | burghiul folosit pentru toate găurile |
 | `--drill-depth` / `--outline-depth` | 1.9 / 1.8 | adâncimi (textolit de 1,6 mm) |
 | `--spindle` | 1000 | turația (valoarea S) motorului |
 

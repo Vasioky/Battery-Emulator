@@ -40,7 +40,6 @@ from shapely.geometry import (GeometryCollection, LineString, MultiLineString, M
                               box)
 from shapely.ops import unary_union
 
-VERSION = "1.0"
 
 # =============================================================================
 #  Parameters
@@ -53,11 +52,14 @@ ap.add_argument("--buck-pitch-x", type=float, default=40.0,
                 help="LM2596 module: distance between IN and OUT pad columns, mm (measure yours!)")
 ap.add_argument("--buck-pitch-y", type=float, default=17.8,
                 help="LM2596 module: distance between + and - pads, mm (measure yours!)")
+ap.add_argument("--rev", choices=("1.1", "1.0"), default="1.1",
+                help="board revision: 1.1 = JP1 wire bridge + reset button SW1; 1.0 = 0R JP1, no button")
 ap.add_argument("--clearance", type=float, default=0.5, help="copper pour clearance, mm")
 ap.add_argument("--px-mm", type=float, default=50.0, help="PNG resolution for the laser images (px per mm)")
 ap.add_argument("--laser-spot", type=float, default=0.08, help="laser line spacing for hatching, mm")
+ap.add_argument("--drill", type=float, default=1.0, help="the one drill used for every hole, mm")
 ap.add_argument("--laser-feed", type=float, default=1500, help="laser feed, mm/min")
-ap.add_argument("--laser-power", type=int, default=1000, help="laser S value for paint ablation (0..$30)")
+ap.add_argument("--laser-power", type=int, default=800, help="laser S value for paint ablation (0..$30)")
 ap.add_argument("--mask-power", type=int, default=1000, help="laser S value for solder mask ablation")
 ap.add_argument("--mark-power", type=int, default=400, help="laser S value for marking (silk)")
 ap.add_argument("--mark-feed", type=float, default=800, help="laser feed for marking, mm/min")
@@ -65,10 +67,16 @@ ap.add_argument("--drill-depth", type=float, default=1.9, help="drill depth, mm 
 ap.add_argument("--spindle", type=int, default=1000, help="spindle S value")
 ap.add_argument("--outline-tool", type=float, default=2.0, help="end mill diameter for the cut-out, mm")
 ap.add_argument("--outline-depth", type=float, default=1.8, help="cut-out depth, mm")
-ap.add_argument("--outline-step", type=float, default=0.4, help="cut-out depth per pass, mm")
+ap.add_argument("--outline-step", type=float, default=0.2, help="cut-out depth per pass, mm (small: less pull on the tape)")
+ap.add_argument("--outline-feed", type=float, default=200, help="cut-out feed, mm/min")
+ap.add_argument("--tab-thickness", type=float, default=0.8, help="FR4 left in each of the 4 tabs, mm")
 ap.add_argument("--iso-tool", type=float, default=0.2, help="V-bit effective width for isolation milling, mm")
 ap.add_argument("--iso-depth", type=float, default=0.07, help="isolation milling depth, mm")
 args = ap.parse_args()
+# 1.1: JP1 is a wire bridge through 2 holes, reset button SW1 (R3, R4, C2 moved for it)
+# 1.0: JP1 is a 0R 1206 on the copper side, no reset button
+VERSION = args.rev
+REV11 = VERSION == "1.1"
 
 OUT = args.out
 for d in ("gerber", "laser", "cnc", "preview"):
@@ -194,28 +202,56 @@ parts.append(Part("M2", "MAX485 module VCC/B/A/GND (1x4 female)", "top", max_pwr
 # AMS1117-3.3, SOT-223 on the copper side. Seen from the top (through the board) the pin
 # order is mirrored: VIN (3) left, VOUT (2) middle, GND (1) right, tab (VOUT) above.
 U1X, U1Y = 19.0, 34.65
-parts.append(Part("U1", "AMS1117-3.3 (SOT-223)", "bottom", [
+u1 = [
     Pad("U1", "3", "5V", U1X - 2.3, U1Y, "rect", 1.5, 2.0),
     Pad("U1", "2", "3V3", U1X, U1Y, "rect", 1.5, 2.0),
     Pad("U1", "1", "GND", U1X + 2.3, U1Y, "rect", 1.5, 2.0),
     Pad("U1", "TAB", "3V3", U1X, U1Y + 6.3, "rect", 3.8, 2.0, internal=True),
-], body=rbox(U1X, U1Y + 3.15, 6.5, 3.5)))
+]
+parts.append(Part("U1", "AMS1117-3.3 (SOT-223)", "bottom", u1, body=rbox(U1X, U1Y + 3.15, 6.5, 3.5),
+                  links=[(u1[1], u1[3])]))   # the tab is VOUT inside the package
 
 C1P, C1N = (12.0, 38.2), (9.5, 38.2)
 parts.append(Part("C1", "47uF 16V electrolytic (D5, P2.5)", "top", [
     Pad("C1", "+", "5V", *C1P, "rect", 1.8, 1.8, 1.0), Pad("C1", "-", "GND", *C1N, "circle", 1.8, 1.8, 1.0)],
     body=Point((C1P[0] + C1N[0]) / 2, C1P[1]).buffer(2.5)))
-C2P, C2N = (20.5, 31.62), (20.5, 29.12)
+if REV11:   # above the 5 V track, fed from the AMS1117 tab (= VOUT), to make room for SW1
+    C2P, C2N = (16.1, 42.6), (13.6, 42.6)   # 6 mm from C1: room for D6.3 caps too
+else:
+    C2P, C2N = (20.5, 31.62), (20.5, 29.12)
 parts.append(Part("C2", "47uF 16V electrolytic (D5, P2.5)", "top", [
     Pad("C2", "+", "3V3", *C2P, "rect", 1.8, 1.8, 1.0), Pad("C2", "-", "GND", *C2N, "circle", 1.8, 1.8, 1.0)],
-    body=Point(C2P[0], (C2P[1] + C2N[1]) / 2).buffer(2.5)))
+    body=Point((C2P[0] + C2N[0]) / 2, (C2P[1] + C2N[1]) / 2).buffer(2.5)))
 parts.append(Part("C3", "100nF 1206", "bottom", r1206("C3", "GND", "3V3", 13.4, 33.095, True)))
 parts.append(Part("R1", "1k 1206", "bottom", r1206("R1", "RO", "RX", 29.8, 17.775, True)))
 parts.append(Part("R2", "2k 1206 (1.8k-2.2k)", "bottom", r1206("R2", "RX", "GND", 22.0, 12.725, True)))
-parts.append(Part("R3", "10k 1206", "bottom", r1206("R3", "EN", "3V3", 14.375, SY[1], False)))
-parts.append(Part("R4", "10k 1206", "bottom", r1206("R4", "RST", "3V3", 14.375, SY[2], False)))
-jp = r1206("JP1", "GND", "GND", 19.5, SY0, True)
-parts.append(Part("JP1", "0R 1206 (or wire bridge)", "bottom", jp, links=[(jp[0], jp[1])]))
+if REV11:
+    # R3 stands across the RST track (EN below, 3V3 above), so RST can run on to the reset button.
+    parts.append(Part("R3", "10k 1206", "bottom", r1206("R3", "3V3", "EN", 12.3, SY[2], True)))
+    parts.append(Part("R4", "10k 1206", "bottom", r1206("R4", "3V3", "RST", 17.0, 30.35, True)))
+    # SW1: 6x6 mm tact switch. Legs 6.5 mm apart are joined inside the switch, the 4.5 mm direction
+    # is the contact: RST legs on the RST track, GND legs above the 3V3 track.
+    SWX0, SWX1, SWY0, SWY1 = 14.6, 21.1, SY[2], round(SY[2] + 4.5, 3)
+    sw = [Pad("SW1", "1", "RST", SWX0, SWY0, "circle", 1.8, 1.8, 1.0),
+          Pad("SW1", "2", "RST", SWX1, SWY0, "circle", 1.8, 1.8, 1.0),
+          Pad("SW1", "3", "GND", SWX0, SWY1, "circle", 1.8, 1.8, 1.0),
+          Pad("SW1", "4", "GND", SWX1, SWY1, "circle", 1.8, 1.8, 1.0)]
+    parts.append(Part("SW1", "Tact switch 6x6 mm, 4 pins THT (reset)", "top", sw,
+                      body=rbox((SWX0 + SWX1) / 2, (SWY0 + SWY1) / 2, 6.0, 6.0), links=[(sw[0], sw[1]), (sw[2], sw[3])],
+                      note="any 6x6 tact switch; legs 6.5 mm apart along the long side of the footprint"))
+else:
+    parts.append(Part("R3", "10k 1206", "bottom", r1206("R3", "EN", "3V3", 14.375, SY[1], False)))
+    parts.append(Part("R4", "10k 1206", "bottom", r1206("R4", "RST", "3V3", 14.375, SY[2], False)))
+# JP1 joins the ESP-01 ground island to the main pour, hopping over the TX track.
+if REV11:   # two holes, a bare wire on the component side (v1.1+)
+    JPX, JPD = 19.5, 2.54
+    jp = [hdr("JP1", "1", "GND", JPX, SY0 + JPD), hdr("JP1", "2", "GND", JPX, SY0 - JPD)]
+    parts.append(Part("JP1", "wire bridge (bare wire, 5.08 mm, component side)", "top", jp,
+                      body=rbox(JPX, SY0, 1.0, 2 * JPD - 2.4), links=[(jp[0], jp[1])],
+                      note="wire over the TX track, on the component side"))
+else:                    # 0R 1206 on the copper side (v1.0)
+    jp = r1206("JP1", "GND", "GND", 19.5, SY0, True)
+    parts.append(Part("JP1", "0R 1206 (or wire bridge)", "bottom", jp, links=[(jp[0], jp[1])]))
 
 # Screw terminals 5.08 mm, wire entry towards the bottom board edge
 TY = 5.5
@@ -261,12 +297,20 @@ HOLE_KEEPOUT = 3.3
 XA, XB = round(W - 10.5, 3), round(W - 12.0, 3)
 tracks = [
     ("TX", TRACK, [(SX_OUT, SY[0]), (24.2, SY[0]), (24.2, MYP["T3"]), (M1X, MYP["T3"])]),
+] + ([
+    ("EN", TRACK, [(SX_OUT, SY[1]), (12.3, SY[1]), (12.3, SY[2] - 1.475)]),
+    ("RST", TRACK, [(SX_OUT, SY[2]), (21.1, SY[2])]),
+    ("3V3", POWER, [(SX_OUT, SY[3]), (U1X, SY[3]), (U1X, U1Y)]),
+    ("3V3", POWER, [(12.3, SY[2] + 1.475), (12.3, SY[3])]),
+    ("3V3", POWER, [C2P, (U1X - 1.0, C2P[1]), (U1X - 1.0, U1Y + 6.3)]),   # C2 to the AMS1117 tab
+] if REV11 else [
     ("EN", TRACK, [(SX_OUT, SY[1]), (12.9, SY[1])]),
     ("RST", TRACK, [(SX_OUT, SY[2]), (12.9, SY[2])]),
     ("3V3", POWER, [(SX_OUT, SY[3]), (15.85, SY[3])]),
     ("3V3", POWER, [(15.85, SY[1]), (15.85, SY[3])]),
     ("3V3", POWER, [(15.85, SY[3]), (U1X, SY[3]), (U1X, U1Y)]),
     ("3V3", POWER, [(U1X, SY[3]), C2P]),
+]) + [
     ("VIN", POWER, [(JP[1], TY), (JP[1], 9.0), (XE, 9.0), (XE, D1A_Y)]),
     ("12V", POWER, [(XE, D1K_Y), (XE, BUCK_INP[1]), BUCK_INP]),
     ("5V", POWER, [BUCK_OUTP, (BUCK_OUTP[0], 38.2)]),
@@ -508,6 +552,11 @@ def polys_of(g):
     return []
 
 
+def outer_first(g):
+    """Polygons sorted so that whatever sits inside a hole of another one is drawn after it."""
+    return sorted(polys_of(g), key=lambda p: -Polygon(p.exterior).area)
+
+
 def lines_of(g):
     if g.is_empty:
         return []
@@ -551,8 +600,7 @@ def gcoord(v):
 
 
 def gerber_regions(f, geom):
-    polys = sorted(polys_of(geom), key=lambda p: -p.area)
-    for p in polys:
+    for p in outer_first(geom):
         f.write("%LPD*%\n")
         write_ring(f, p.exterior.coords)
         for r in p.interiors:
@@ -654,8 +702,19 @@ def write_laser_gcode(path, title, outlines, segments, power, feed, notes=()):
 
 ETCH = BOARD.difference(COPPER)                 # copper to remove
 ETCH_CV = mirror(ETCH)
+# Crosses on the board corner (X0 Y0) and on the opposite one: they survive etching and are used to find the
+# origin again. They sit on the cut line and in the waste copper, so the finished board does not show them.
+ZERO_MARKS = unary_union([LineString(ln).buffer(0.2, cap_style=2) for cx, cy in ((0, 0), (W, H))
+                          for ln in ([(cx - 3, cy), (cx + 3, cy)], [(cx, cy - 3), (cx, cy + 3)])])
+if ZERO_MARKS.intersects(mirror(COPPER)):
+    problems.append("a zero mark cuts into the copper")
+write_laser_gcode(os.path.join(OUT, "laser", "1b_zero_marks.gcode"), "only the zero marks (copper side up)",
+                  [], hatch(ZERO_MARKS, args.laser_spot), args.laser_power, args.laser_feed,
+                  ["Already included in 1_copper_etch_mask.gcode. Use it only on a board burnt without them,",
+                   "before the board is moved."])
 write_laser_gcode(os.path.join(OUT, "laser", "1_copper_etch_mask.gcode"), "copper etch mask (copper side up)",
-                  rings_of(mirror(COPPER).intersection(BOARD)), hatch(ETCH_CV, args.laser_spot),
+                  rings_of(mirror(COPPER).intersection(BOARD)),
+                  hatch(ZERO_MARKS, args.laser_spot) + hatch(ETCH_CV, args.laser_spot),
                   args.laser_power, args.laser_feed,
                   ["Burns the paint where copper must be ETCHED AWAY.",
                    "Board: copper side UP, origin = bottom-left corner of the board outline."])
@@ -672,7 +731,7 @@ for pt in parts:
     if pt.side == "top" and pt.body is not None:
         add_rect_outline(pt.body)
 mark_top.append(("+", C1P[0] + 2.0, C1P[1] - 0.6, 1.2, "center"))
-mark_top.append(("+", C2P[0] - 2.4, C2P[1] - 0.6, 1.2, "center"))
+mark_top.append(("+", C2P[0] + 2.0, C2P[1] - 0.6, 1.2, "center") if REV11 else ("+", C2P[0] - 2.4, C2P[1] - 0.6, 1.2, "center"))
 mark_lines.append([(x, y) for x, y in ESP_MOD.intersection(BOARD.buffer(-0.8)).exterior.coords])
 for dy in (0.0, 0.25, 0.5):   # D1 cathode band
     mark_lines.append([(XE - 1.4, (D1A_Y + D1K_Y) / 2 + 1.6 + dy), (XE + 1.4, (D1A_Y + D1K_Y) / 2 + 1.6 + dy)])
@@ -700,7 +759,10 @@ mark_top += [
     ("12V IN", JP[1] - 2.5, TY + 6.2, 1.1, "center"),
     ("D1", XE - 2.0, (D1A_Y + D1K_Y) / 2 - 0.5, 1.1, "right"),
     ("IO2", 4.6, 17.5, 1.0, "right"), ("GND", 10.0, 17.5, 1.0, "left"),
-    ("C1", 10.75, 41.3, 1.0, "center"), ("C2", C2P[0], 26.3, 1.0, "center"),
+    ("C1", 10.75, 41.3, 1.0, "center"),
+] + ([("C2", (C2P[0] + C2N[0]) / 2, C2P[1] + 3.0, 1.0, "center"), ("JP1", 18.3, SY0 - 0.5, 1.0, "right"),
+       ("RESET", (SWX0 + SWX1) / 2, SWY1 + 1.3, 1.0, "center")] if REV11
+     else [("C2", C2P[0], 26.3, 1.0, "center")]) + [
     ("METERBRIDGE V" + VERSION, 9.0, 9.5, 1.6, "left"),
     ("RS485 <-> WIFI", 9.0, 7.0, 1.2, "left"),
     ("INV [ ]   MTR [ ]", 9.0, 4.2, 1.2, "left"),
@@ -727,7 +789,7 @@ for pt in parts:
     elif pt.ref in ("R3", "R4"):
         mark_bot_text.append((pt.ref, cx, cy - 0.4, 0.8, "center"))   # between the pads
     elif pt.ref == "C3":
-        mark_bot_text.append(("C3", cx - 1.3, cy - 0.5, 0.9, "right"))
+        mark_bot_text.append(("C3", cx, cy - 0.4, 0.8, "center"))            # between the pads
     elif vertical:
         mark_bot_text.append((f"{pt.ref} {val}", cx + 1.3, cy - 0.5, 0.9, "left"))
     else:
@@ -767,35 +829,39 @@ def cnc_header(f, title, notes=()):
 
 
 SAFE_Z = 2.0
-# drilling: copper side up, mirrored
+def spindle_start(f):
+    """Z0 was just set with the tool touching the copper: lift before anything else moves."""
+    f.write(f"G0 Z5\nM3 S{args.spindle}\nG4 P2\n")
+
+
+# drilling: copper side up, mirrored. All holes in one file with one drill (GRBL cannot re-zero Z during an M0
+# pause, and one drill avoids the tool change). Leads that do not fit are opened up by hand afterwards.
+pts = sorted([(W - x, y, d) for x, y, d in pth], key=lambda p: (round(p[1] / 5), p[0]))
+big = sorted({p.ref for p in all_pads if p.tht and p.drill > args.drill + 1e-6})
 with open(os.path.join(OUT, "cnc", "6_drill.gcode"), "w") as f:
-    cnc_header(f, "drilling (copper side up)",
+    cnc_header(f, f"drilling {len(pts)} holes, all with the {args.drill:.1f} mm drill (copper side up)",
                ["Origin X0 Y0 = bottom-left corner of the board outline, Z0 = copper surface.",
-                "Pauses (M0) for every drill change: change the bit, re-zero Z, resume."])
-    sizes = sorted({d for _, _, d in pth})
-    for d in sizes:
-        pts = sorted([(W - x, y) for x, y, dd in pth if dd == d], key=lambda p: (round(p[1] / 5), p[0]))
-        f.write(f"\n; ---- drill {d:.1f} mm, {len(pts)} holes ----\nM5\nG0 Z15\n")
-        f.write(f"(MSG, insert {d:.1f} mm drill and zero Z)\nM0\nM3 S{args.spindle}\nG4 P2\n")
-        for x, y in pts:
-            f.write(f"G0 X{x:.3f} Y{y:.3f}\nG0 Z{SAFE_Z}\nG1 Z{-args.drill_depth:.2f} F60\nG0 Z{SAFE_Z}\n")
+                f"BEFORE starting: fit the {args.drill:.1f} mm drill and set Z0 on the copper.",
+                f"Designed bigger ({', '.join(big)}): open them up by hand if a lead does not fit."])
+    spindle_start(f)
+    for x, y, _ in pts:
+        f.write(f"G0 X{x:.3f} Y{y:.3f}\nG0 Z{SAFE_Z}\nG1 Z{-args.drill_depth:.2f} F60\nG0 Z{SAFE_Z}\n")
     f.write("M5\nG0 Z15\nG0 X0 Y0\nM2\n")
 
 
 def ramp_contour(f, ring, depth_list, feed, tabs=None, tab_z=None):
     """Mills a closed ring at several depths. tabs: list of shapely geometries where Z stays at tab_z."""
-    ring = list(ring)
+    ring = list(LineString(ring).segmentize(0.5).coords) if tabs else list(ring)
     f.write(f"G0 X{ring[0][0]:.3f} Y{ring[0][1]:.3f}\nG0 Z{SAFE_Z}\n")
     for z in depth_list:
         f.write(f"G1 Z{z:.3f} F80\n")
-        for (x0, y0), (x1, y1) in zip(ring[:-1], ring[1:]):
-            if tabs is not None and z < tab_z:
-                seg = LineString([(x0, y0), (x1, y1)])
-                hit = any(seg.intersects(t) for t in tabs)
-                if hit:
-                    f.write(f"G1 Z{tab_z:.3f}\nG1 X{x1:.3f} Y{y1:.3f} F{feed}\nG1 Z{z:.3f} F80\n")
-                    continue
-            f.write(f"G1 X{x1:.3f} Y{y1:.3f} F{feed}\n")
+        cur = z
+        for a, b in zip(ring[:-1], ring[1:]):
+            want = tab_z if tabs and z < tab_z and any(LineString([a, b]).intersects(t) for t in tabs) else z
+            if want != cur:
+                f.write(f"G1 Z{want:.3f} F80\n")
+                cur = want
+            f.write(f"G1 X{b[0]:.3f} Y{b[1]:.3f} F{feed}\n")
     f.write(f"G0 Z{SAFE_Z}\n")
 
 
@@ -809,18 +875,18 @@ with open(os.path.join(OUT, "cnc", "7_holes_and_outline.gcode"), "w") as f:
     cnc_header(f, f"mounting holes + board cut-out, end mill {args.outline_tool} mm (copper side up)",
                ["Origin X0 Y0 = bottom-left corner of the board outline, Z0 = copper surface.",
                 "Four tabs keep the board in place; cut them with a knife afterwards."])
-    f.write(f"(MSG, insert {args.outline_tool} mm end mill and zero Z)\nM0\nM3 S{args.spindle}\nG4 P2\n")
+    spindle_start(f)
     for hx, hy, hd in holes:
         r = hd / 2 - tool_r
         if r > 0.05:
             ring = list(Point(W - hx, hy).buffer(r, quad_segs=16).exterior.coords)
-            ramp_contour(f, ring, depths, 200)
+            ramp_contour(f, ring, depths, min(200, args.outline_feed))
         else:
             f.write(f"G0 X{W - hx:.3f} Y{hy:.3f}\nG0 Z{SAFE_Z}\nG1 Z{-args.outline_depth:.2f} F60\nG0 Z{SAFE_Z}\n")
     outline = mirror(BOARD).buffer(tool_r, quad_segs=16).exterior.coords
     tab_w = 3.0 + args.outline_tool
     tabs = [box(W / 2 - tab_w / 2, -10, W / 2 + tab_w / 2, H + 10), box(-10, H / 2 - tab_w / 2, W + 10, H / 2 + tab_w / 2)]
-    ramp_contour(f, outline, depths, 300, tabs=tabs, tab_z=-args.outline_depth + 0.6)
+    ramp_contour(f, outline, depths, args.outline_feed, tabs=tabs, tab_z=-(BOARD_T - args.tab_thickness))
     f.write("M5\nG0 Z15\nG0 X0 Y0\nM2\n")
 
 # isolation milling (alternative to the laser etch mask)
@@ -828,7 +894,7 @@ with open(os.path.join(OUT, "cnc", "alt_isolation_milling.gcode"), "w") as f:
     cnc_header(f, f"ALTERNATIVE to laser+etching: isolation milling, V-bit width {args.iso_tool} mm",
                ["Copper side up, origin = bottom-left corner of the board outline, Z0 = copper surface",
                 "(use a height map / autolevel, the copper must be flat within 0.05 mm)."])
-    f.write(f"(MSG, insert V-bit and zero Z)\nM0\nM3 S{args.spindle}\nG4 P2\n")
+    spindle_start(f)
     cv = mirror(COPPER)
     for k in range(3):
         off = args.iso_tool / 2 + k * args.iso_tool * 0.6
@@ -861,7 +927,7 @@ class Canvas:
     def mask(self, geom):
         m = Image.new("L", (self.w, self.h), 0)
         md = ImageDraw.Draw(m)
-        for p in sorted(polys_of(geom), key=lambda p: -p.area):
+        for p in outer_first(geom):
             md.polygon([self.P(x, y) for x, y in p.exterior.coords], fill=255)
             for r in p.interiors:
                 md.polygon([self.P(x, y) for x, y in r.coords], fill=0)
@@ -1066,6 +1132,36 @@ pd.text((rx - mm(85), ry - mm(3)), "ruler 0..100 mm  ->", fill=(0, 0, 0), font=f
 page.save(os.path.join(OUT, "print", "fit_check_1to1_A4.pdf"), resolution=PDPI)
 page.save(os.path.join(OUT, "print", "fit_check_1to1_A4.png"), dpi=(PDPI, PDPI))
 
+# ---- solder mask photomask film, A4, 4 copies (print on transparency, laser printer) ----
+# Pads black (they stay uncured under the UV lamp and wash off), everything else clear.
+# Top view: printed as is and laid TONER SIDE DOWN on the copper it lines up with the board.
+# The zero crosses sit on the crosses etched at the board corners, for alignment.
+def photomask_view():
+    c = Canvas(PPMM, -5, -5, W + 5, H + 5, (255, 255, 255))
+    c.fill(MASK_OPEN, (0, 0, 0))
+    c.line(list(BOARD.exterior.coords), (0, 0, 0), 0.1)
+    for cx, cy in ((W, 0), (0, H)):            # the copper-side crosses at (0,0) and (W,H), seen from the top
+        c.line([(cx - 3, cy), (cx + 3, cy)], (0, 0, 0), 0.15)
+        c.line([(cx, cy - 3), (cx, cy + 3)], (0, 0, 0), 0.15)
+    return c.img
+
+
+page = Image.new("RGB", (int(210 * PPMM), int(297 * PPMM)), (255, 255, 255))
+pd = ImageDraw.Draw(page)
+pd.text((mm(15), mm(8)), f"MeterBridge v{VERSION} - solder mask film (pads black = not exposed), 4 copies",
+        fill=(0, 0, 0), font=fnt)
+pd.text((mm(15), mm(14)), "Print at 100 % / ACTUAL SIZE on transparency, darkest toner. Put it TONER SIDE DOWN "
+        "on the wet mask: then this text reads mirrored.", fill=(0, 0, 0), font=fsm)
+pm = photomask_view()
+for i in range(4):
+    ox, oy = mm(15) + (i % 2) * (pm.width + mm(8)), mm(24) + (i // 2) * (pm.height + mm(12))
+    page.paste(pm, (ox, oy))
+    pd.text((ox + mm(5), oy + pm.height + mm(1)), f"copy {i + 1} - TONER SIDE TO THE COPPER", fill=(0, 0, 0), font=fsm)
+sx, sy = mm(15), mm(24) + 2 * (pm.height + mm(12))
+pd.rectangle([sx, sy, sx + mm(20), sy + mm(20)], outline=(0, 0, 0), width=3)
+pd.text((sx + mm(23), sy + mm(8)), "this square must measure exactly 20 x 20 mm", fill=(0, 0, 0), font=fsm)
+page.save(os.path.join(OUT, "print", "soldermask_film_A4.pdf"), resolution=PDPI)
+
 # =============================================================================
 #  BOM + board.json
 # =============================================================================
@@ -1089,6 +1185,8 @@ board_json = {
     "pth": [{"x": p.x, "y": p.y, "d": p.drill, "ref": p.ref, "pin": p.num} for p in all_pads if p.tht],
     "log_header": dict(zip(("x0", "y0", "x1", "y1"), [pt for pt in parts if pt.ref == "J3"][0].body.bounds)),
 }
+if REV11:
+    board_json["reset_button"] = dict(x=(SWX0 + SWX1) / 2, y=(SWY0 + SWY1) / 2)
 with open(os.path.join(OUT, "board.json"), "w") as f:
     json.dump(board_json, f, indent=2)
 

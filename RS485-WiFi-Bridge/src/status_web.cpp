@@ -7,6 +7,10 @@
 #if WEB_ENABLE
 #include <ESP8266HTTPUpdateServer.h>
 #include <ESP8266WebServer.h>
+#if TRANSPORT != TRANSPORT_ESPNOW
+#include <ESP8266mDNS.h>
+#define MDNS_ENABLE 1  // http://meterbridge-inv.local/ and http://meterbridge-mtr.local/ on the home WiFi
+#endif
 #endif
 
 namespace status {
@@ -102,6 +106,7 @@ namespace web {
 namespace {
 ESP8266WebServer g_server(80);
 ESP8266HTTPUpdateServer g_updater;
+uint32_t g_restartAtMs = 0;  // != 0: restart once the reply has gone out
 
 void handleRoot() {
   String out;
@@ -124,8 +129,22 @@ void handleRoot() {
 
   node::statusHtml(out);
 
-  out += F("<p><a href=/json>JSON</a> &middot; <a href=/update>firmware update</a></p></body></html>");
+  out += F("<p><a href=/json>JSON</a> &middot; <a href=/update>firmware update</a></p>"
+           "<form method=post action=/restart onsubmit=\"return confirm('Restart " NODE_NAME "?')\">"
+           "<button>Restart</button></form></body></html>");
   g_server.send(200, F("text/html"), out);
+}
+
+// Same user / password as /update. The board is back in a few seconds.
+void handleRestart() {
+  if (!g_server.authenticate(OTA_USER, OTA_PASSWORD)) {
+    return g_server.requestAuthentication();
+  }
+  g_server.send(200, F("text/html"),
+                F("<!doctype html><meta charset=utf-8><meta http-equiv=refresh content='8;url=/'>"
+                  "<p>Restarting " NODE_NAME "...</p>"));
+  LOG("[web] restart requested from the status page\n");
+  g_restartAtMs = millis() | 1;
 }
 
 void handleJson() {
@@ -144,13 +163,29 @@ void handleJson() {
 void begin() {
   g_server.on("/", handleRoot);
   g_server.on("/json", handleJson);
+  g_server.on("/restart", HTTP_POST, handleRestart);
   g_updater.setup(&g_server, "/update", OTA_USER, OTA_PASSWORD);
   g_server.begin();
   LOG("[web] status page on port 80, firmware upload at /update\n");
+#ifdef MDNS_ENABLE
+  // LEAmDNS follows the station interface by itself: it answers once the router connection is up.
+  if (MDNS.begin(NODE_NAME)) {
+    MDNS.addService("http", "tcp", 80);
+    LOG("[web] mDNS name http://%s.local/\n", NODE_NAME);
+  } else {
+    LOG("[web] mDNS start failed\n");
+  }
+#endif
 }
 
 void loop() {
   g_server.handleClient();
+  if (g_restartAtMs != 0 && (uint32_t)(millis() - g_restartAtMs) > 500) {
+    ESP.restart();
+  }
+#ifdef MDNS_ENABLE
+  MDNS.update();
+#endif
 }
 
 #else
