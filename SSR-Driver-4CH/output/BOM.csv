@@ -1,0 +1,21 @@
+Ref,Value / part,Note
+D1,"1N4007 (any 1 A axial diode), 10.16 mm","reverse polarity protection; band (cathode) up, towards the square pad"
+J1,Screw terminal 5P 5.08 (3P + 2P side by side): GND PRE POS NEG BMS,from the LilyGO: GND and the 4 GPIO outputs
+J2,Screw terminal 2P 5.08: GND +12V,the same 12 V supply as the LilyGO
+J3,Screw terminal 2P 5.08 (to the PRE SSR input: + and -),
+J4,Screw terminal 2P 5.08 (to the POS SSR input: + and -),
+J5,Screw terminal 2P 5.08 (to the NEG SSR input: + and -),
+J6,Screw terminal 2P 5.08 (to the BMS SSR input: + and -),
+Q1,"2N2222A / PN2222A (TO-92, E-B-C)","flat face towards the resistors, middle leg bent 2.2 mm forward; BC337 / S8050 (C-B-E): turn it 180 deg"
+Q2,"2N2222A / PN2222A (TO-92, E-B-C)","flat face towards the resistors, middle leg bent 2.2 mm forward; BC337 / S8050 (C-B-E): turn it 180 deg"
+Q3,"2N2222A / PN2222A (TO-92, E-B-C)","flat face towards the resistors, middle leg bent 2.2 mm forward; BC337 / S8050 (C-B-E): turn it 180 deg"
+Q4,"2N2222A / PN2222A (TO-92, E-B-C)","flat face towards the resistors, middle leg bent 2.2 mm forward; BC337 / S8050 (C-B-E): turn it 180 deg"
+R1,1k 0.25 W axial (10.16 mm),
+R2,1k 0.25 W axial (10.16 mm),
+R3,1k 0.25 W axial (10.16 mm),
+R4,1k 0.25 W axial (10.16 mm),
+R5,10k 0.25 W axial (10.16 mm),
+R6,10k 0.25 W axial (10.16 mm),
+R7,10k 0.25 W axial (10.16 mm),
+R8,10k 0.25 W axial (10.16 mm),
+H1-H4,M3 screw + 5 mm standoff,4 pcs
