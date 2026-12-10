@@ -69,6 +69,19 @@
 #ifndef AP_PASSWORD
 #define AP_PASSWORD "meterbridge"  // min. 8 characters
 #endif
+// DUAL mode: the maintenance AP is switched off once the router is connected AND
+// the ESP-NOW link works both ways for AP_OFF_AFTER_MS (the status page is then
+// reached through the router). It comes back as soon as the router is lost, or
+// after AP_ON_AFTER_MS without a working link. AP_AUTO_OFF 0 = AP always on.
+#ifndef AP_AUTO_OFF
+#define AP_AUTO_OFF 1
+#endif
+#ifndef AP_OFF_AFTER_MS
+#define AP_OFF_AFTER_MS 60000
+#endif
+#ifndef AP_ON_AFTER_MS
+#define AP_ON_AFTER_MS 30000
+#endif
 
 // UDP mode: your home WiFi.
 #ifndef WIFI_SSID
@@ -182,6 +195,16 @@
 #endif
 #ifndef FAIL_BACKOFF_MS
 #define FAIL_BACKOFF_MS 5000
+#endif
+// Meter side: the bridge also reads U / I / P / Q / PF / frequency from the
+// DTSU666 for its own status page (one small read every LOCAL_POLL_INTERVAL_MS,
+// three reads in turn). These answers are never sent over the radio. 0 = off.
+#ifndef LOCAL_POLL_INTERVAL_MS
+#define LOCAL_POLL_INTERVAL_MS 1000
+#endif
+// Modbus address used for those reads until one is learned from the inverter.
+#ifndef METER_MODBUS_ADDR
+#define METER_MODBUS_ADDR 1
 #endif
 
 // ---- Link housekeeping -------------------------------------------------------

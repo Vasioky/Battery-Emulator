@@ -30,7 +30,17 @@ struct CacheEntry {
   uint32_t lastForwardMs;
   uint32_t served;
   uint16_t len;
+  uint8_t func;       // request that produced this answer (for the status page)
+  uint16_t regStart;
+  uint16_t regCount;  // 0 = request not seen since boot
   uint8_t rsp[mb::MAX_FRAME];
+};
+
+struct LastRequest {
+  uint32_t key;
+  uint8_t func;
+  uint16_t start;
+  uint16_t count;
 };
 
 struct Pending {
@@ -50,6 +60,15 @@ uint32_t g_lastHelloMs = 0;
 uint32_t g_lastLogMs = 0;
 uint32_t g_lateAnswers = 0;
 uint32_t g_tooBig = 0;
+LastRequest g_lastReq = {};
+
+void noteRequest(CacheEntry* e) {
+  if (e && e->key == g_lastReq.key) {
+    e->func = g_lastReq.func;
+    e->regStart = g_lastReq.start;
+    e->regCount = g_lastReq.count;
+  }
+}
 
 CacheEntry* findEntry(uint32_t key) {
   for (auto& e : g_cache) {
@@ -95,6 +114,9 @@ void storeResponse(uint32_t key, const uint8_t* frame, uint16_t len) {
   e->len = len;
   memcpy(e->rsp, frame, len);
   e->updatedMs = millis();
+  if (e->regCount == 0) {
+    noteRequest(e);
+  }
 }
 
 void handleRadio() {
@@ -148,9 +170,13 @@ void handleBus() {
   const uint32_t key = mb::fnv1a(f, n);
   const uint32_t now = millis();
   const bool broadcastAddr = f[0] == 0;
+  if (n >= 8) {
+    g_lastReq = {key, f[1], (uint16_t)((f[2] << 8) | f[3]), (uint16_t)((f[4] << 8) | f[5])};
+  }
 
   if (!broadcastAddr && mb::isCacheableRead(f[1])) {
     CacheEntry* e = findEntry(key);
+    noteRequest(e);
     if (e && (uint32_t)(now - e->updatedMs) <= CACHE_MAX_AGE_MS) {
       if ((uint32_t)(now - e->lastForwardMs) >= REQ_KEEPALIVE_MS) {
         if (radio::send(proto::REQ, key, f, n)) {
@@ -227,14 +253,17 @@ void loop() {
 void statusHtml(String& out) {
   fillStats();
   status::appendStatsTable(out, "This node (inverter side)", g_stats, true, 0xFFFFFFFFu);
-  out += F("<p>late answers (arrived after the wait): ");
-  out += g_lateAnswers;
-  out += F(", too big for radio: ");
-  out += g_tooBig;
-  out += F("</p>");
+  out += F("<table>");
+  status::headerRow(out);
+  status::row(out, F("late answers"), String(g_lateAnswers),
+              F("Răspunsuri de la contor venite după ce invertorul nu mai aștepta. Nu i s-au mai trimis, dar "
+                "au intrat în cache pentru următoarea întrebare."));
+  status::row(out, F("too big for radio"), String(g_tooBig),
+              F("Cereri prea mari pentru un pachet radio, care nu au putut fi trimise. Ideal 0."));
+  out += F("</table>");
 
   out += F("<h3>Cached meter answers</h3><table><tr><th>key</th><th>addr</th><th>func</th><th>bytes</th>"
-           "<th>age</th><th>served</th></tr>");
+           "<th>age</th><th>served</th><th>descriere</th></tr>");
   const uint32_t now = millis();
   for (auto& e : g_cache) {
     if (!e.used) {
@@ -253,6 +282,10 @@ void statusHtml(String& out) {
     out += status::formatAge(age);
     out += F("</td><td>");
     out += e.served;
+    out += F("</td><td class=d>");
+    out += status::registerDescription(e.func, e.regStart, e.regCount);
+    out += F(": ultimul răspuns al contorului la această întrebare. age = cât e de vechi (verde = sub "
+             "2 s, poate fi trimis invertorului), served = de câte ori i s-a dat invertorului.");
     out += F("</td></tr>");
   }
   out += F("</table>");

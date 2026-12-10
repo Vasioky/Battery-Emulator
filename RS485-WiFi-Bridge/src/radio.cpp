@@ -2,6 +2,7 @@
 #include <ESP8266WiFi.h>
 #include "config.h"
 #include "log.h"
+#include "node.h"
 
 #if TRANSPORT != TRANSPORT_ESPNOW && TRANSPORT != TRANSPORT_UDP && TRANSPORT != TRANSPORT_DUAL
 #error "Unknown TRANSPORT"
@@ -140,13 +141,7 @@ String macToString(const uint8_t* m) {
 }
 #endif
 
-void row(String& out, const __FlashStringHelper* k, const String& v, int good = -1) {
-  out += F("<tr><td>");
-  out += k;
-  out += good < 0 ? F("</td><td>") : (good ? F("</td><td class=ok>") : F("</td><td class=bad>"));
-  out += v;
-  out += F("</td></tr>");
-}
+using status::row;
 
 String formatAge(uint32_t ms) {
   if (ms == 0xFFFFFFFFu) {
@@ -530,6 +525,56 @@ void wifiLoop() {
 }
 #endif
 
+#define AP_MANAGED (TRANSPORT == TRANSPORT_DUAL && STATUS_AP_ENABLE && AP_AUTO_OFF)
+#if AP_MANAGED
+// The AP is only needed while the board cannot be reached through the router.
+// If the partner was talking to our AP MAC, it re-learns our STA MAC from the
+// next packet (nowLearnPeer), so the link heals by itself.
+bool g_apOn = true;
+uint32_t g_apGoodSinceMs = 0;  // 0 = condition not running
+uint32_t g_apBadSinceMs = 0;
+
+void apSet(bool on, const char* why) {
+  if (on == g_apOn) {
+    return;
+  }
+  g_apOn = on;
+  if (on) {
+    WiFi.softAP(NODE_NAME, AP_PASSWORD, g_nowChannel, 0, 2);  // back to AP+STA
+    LOG("[wifi] maintenance AP on (%s), channel %u\n", why, g_nowChannel);
+  } else {
+    WiFi.softAPdisconnect(true);  // STA only, the router connection stays up
+    LOG("[wifi] maintenance AP off (%s)\n", why);
+  }
+}
+
+void apLoop() {
+  const uint32_t now = millis();
+  const bool routerUp = g_wifi == WifiState::Connected;
+  if (routerUp && nowLinkHealthy()) {
+    g_apBadSinceMs = 0;
+    if (g_apGoodSinceMs == 0) {
+      g_apGoodSinceMs = now | 1;
+    }
+    if (g_apOn && (uint32_t)(now - g_apGoodSinceMs) >= AP_OFF_AFTER_MS) {
+      apSet(false, "router + peer OK");
+    }
+  } else {
+    g_apGoodSinceMs = 0;
+    if (g_apBadSinceMs == 0) {
+      g_apBadSinceMs = now | 1;
+    }
+    if (!g_apOn) {
+      if (!routerUp) {
+        apSet(true, "router lost");
+      } else if ((uint32_t)(now - g_apBadSinceMs) >= AP_ON_AFTER_MS) {
+        apSet(true, "peer link lost");
+      }
+    }
+  }
+}
+#endif
+
 void checkPeerTimeouts() {
 #if USE_NOW
   if (g_nowPeerKnown && !fresh(true, g_nowLastRxMs, PEER_TIMEOUT_MS)) {
@@ -582,6 +627,9 @@ void begin() {
 void loop() {
 #if TRANSPORT != TRANSPORT_ESPNOW
   wifiLoop();
+#endif
+#if AP_MANAGED
+  apLoop();
 #endif
   checkPeerTimeouts();
 }
@@ -684,35 +732,54 @@ const char* transportName() {
 }
 
 void statusRows(String& out) {
-  row(out, F("transport"), transportName());
-  row(out, F("NET_ID"), String(F("0x")) + String(NET_ID, HEX));
-  row(out, F("last packet from peer"), formatAge(msSinceLastRx()), fresh(g_everRx, g_lastRxMs, NOW_HEALTHY_MS));
+  row(out, F("transport"), transportName(),
+      F("Cum vorbesc cele două plăci: ESP-NOW direct, UDP prin routerul de acasă, sau ambele (dual)."));
+  row(out, F("NET_ID"), String(F("0x")) + String(NET_ID, HEX),
+      F("Numărul perechii. Ambele plăci trebuie să aibă același, altfel își ignoră pachetele."));
+  row(out, F("last packet from peer"), formatAge(msSinceLastRx()),
+      F("De când a venit ultimul pachet de la cealaltă placă, pe orice cale. Verde = sub 3 s, legătura e vie."),
+      fresh(g_everRx, g_lastRxMs, NOW_HEALTHY_MS));
 #if USE_NOW
-  row(out, F("ESP-NOW peer"), g_nowPeerAdded ? macToString(g_nowPeer) : String(F("none")), g_nowPeerKnown);
+  row(out, F("ESP-NOW peer"), g_nowPeerAdded ? macToString(g_nowPeer) : String(F("none")),
+      F("Adresa MAC a celeilalte plăci, învățată pe ESP-NOW. none = nu s-au auzit direct."), g_nowPeerKnown);
   row(out, F("ESP-NOW last rx / packets"),
-      formatAge(age(g_nowEverRx, g_nowLastRxMs)) + F(" / ") + String(g_nowRx), nowRxFresh());
-  row(out, F("ESP-NOW channel"), String(g_nowChannel));
+      formatAge(age(g_nowEverRx, g_nowLastRxMs)) + F(" / ") + String(g_nowRx),
+      F("De când a venit ultimul pachet ESP-NOW / câte pachete ESP-NOW au venit în total."), nowRxFresh());
+  row(out, F("ESP-NOW channel"), String(g_nowChannel),
+      F("Canalul WiFi pe care merge ESP-NOW. Trebuie să fie același pe ambele plăci."));
 #endif
 #if TRANSPORT == TRANSPORT_DUAL
-  row(out, F("ESP-NOW both directions"), nowLinkHealthy() ? F("yes") : F("no"), nowLinkHealthy());
+  row(out, F("ESP-NOW both directions"), nowLinkHealthy() ? F("yes") : F("no"),
+      F("yes = pachetele ESP-NOW ajung în ambele sensuri."), nowLinkHealthy());
 #endif
 #if USE_UDP
   if (wifiConnected()) {
     row(out, F("router WiFi"),
         String(F("connected, IP ")) + WiFi.localIP().toString() + F(", ") + String(WiFi.RSSI()) + F(" dBm, ch ") +
             String(WiFi.channel()),
-        1);
+        F("Conexiunea la routerul de acasă: IP-ul plăcii, semnalul (peste -70 dBm e bine) și canalul WiFi."), 1);
   } else {
-    row(out, F("router WiFi"), F("not connected"), 0);
+    row(out, F("router WiFi"), F("not connected"),
+        F("Placa nu e conectată la routerul de acasă: verifică numele și parola WiFi sau distanța."), 0);
   }
-  row(out, F("UDP peer"), g_udpPeerKnown ? g_udpPeer.toString() : String(F("none")), g_udpPeerKnown);
+  row(out, F("UDP peer"), g_udpPeerKnown ? g_udpPeer.toString() : String(F("none")),
+      F("IP-ul celeilalte plăci, învățat din pachetele UDP. none = nu s-a auzit încă prin router."),
+      g_udpPeerKnown);
   row(out, F("UDP last rx / packets"), formatAge(age(g_udpEverRx, g_udpLastRxMs)) + F(" / ") + String(g_udpRx),
+      F("De când a venit ultimul pachet prin router / câte pachete au venit în total pe calea asta."),
       fresh(g_udpEverRx, g_udpLastRxMs, NOW_HEALTHY_MS));
 #endif
-#if TRANSPORT == TRANSPORT_DUAL
-  row(out, F("router attempts / duplicates dropped"), String(g_wifiAttempts) + F(" / ") + String(g_duplicates));
+#if AP_MANAGED
+  row(out, F("maintenance AP"), g_apOn ? String(F("on, SSID " NODE_NAME)) : String(F("off (router + peer OK)")),
+      F("Rețeaua WiFi proprie a plăcii, pentru mentenanță. Se oprește singură cât merg routerul și legătura."));
 #endif
-  row(out, F("rx dropped / tx failures"), String(g_rxDropped) + F(" / ") + String(g_txFail));
+#if TRANSPORT == TRANSPORT_DUAL
+  row(out, F("router attempts / duplicates dropped"), String(g_wifiAttempts) + F(" / ") + String(g_duplicates),
+      F("De câte ori a încercat să se conecteze la router / pachete venite pe ambele căi (a doua copie se "
+        "aruncă)."));
+#endif
+  row(out, F("rx dropped / tx failures"), String(g_rxDropped) + F(" / ") + String(g_txFail),
+      F("Pachete primite dar aruncate (coadă plină sau invalide) / pachete care nu s-au putut trimite. Ideal 0."));
 }
 
 }  // namespace radio

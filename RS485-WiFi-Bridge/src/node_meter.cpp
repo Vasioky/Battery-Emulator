@@ -6,6 +6,8 @@
 //  - Urgent requests (inverter is waiting) are polled first.
 //  - Write / non-read requests are executed once and the answer is returned.
 //  - Requests the inverter stops asking for are forgotten after LEARN_TTL_MS.
+//  - Between them it reads U / I / P / Q / PF / frequency for its own status
+//    page (LOCAL_POLL_INTERVAL_MS). Those answers stay local.
 
 #include "config.h"
 
@@ -43,6 +45,37 @@ struct OneShot {
 
 enum class State { Idle, Waiting };
 
+// g_current values that are not an index in g_table
+constexpr int CUR_ONESHOT = -1;
+constexpr int CUR_REPLACED = -2;  // learned entry replaced while in flight
+constexpr int CUR_LOCAL = -3;     // our own read for the status page
+
+// Reads for the status page, in turn: start register, register count.
+struct LocalBlock {
+  uint16_t start;
+  uint16_t count;
+};
+constexpr LocalBlock LOCAL_BLOCKS[] = {
+    {0x2000, 0x22},  // U L-L, U L-N, I, P, Q (17 floats)
+    {0x202A, 0x08},  // PF total, L1..L3
+    {0x2044, 0x02},  // frequency
+};
+constexpr int LOCAL_BLOCK_COUNT = sizeof(LOCAL_BLOCKS) / sizeof(LOCAL_BLOCKS[0]);
+
+struct MeterValues {
+  float uLL[3];  // V, L1-L2, L2-L3, L3-L1
+  float uLN[3];  // V
+  float i[3];    // A
+  float p[4];    // W, total, L1..L3
+  float q[4];    // var, total, L1..L3
+  float pf[4];   // total, L1..L3
+  float freq;    // Hz
+  uint32_t okMs[LOCAL_BLOCK_COUNT];
+  bool ok[LOCAL_BLOCK_COUNT];
+  uint32_t reads;
+  uint32_t fails;
+};
+
 mb::Rs485Port g_port;
 Learned g_table[MAX_LEARNED_REQUESTS];
 OneShot g_oneShot = {};
@@ -65,6 +98,9 @@ uint32_t g_lastHelloMs = 0;
 uint32_t g_lastLogMs = 0;
 uint32_t g_unexpected = 0;
 uint32_t g_tooBig = 0;
+MeterValues g_mv = {};
+int g_localBlock = 0;
+uint32_t g_lastLocalMs = 0;
 
 uint16_t usedEntries() {
   uint16_t n = 0;
@@ -98,7 +134,7 @@ void learn(uint32_t key, const uint8_t* f, uint16_t n, bool urgent) {
       }
     }
     if (g_current == (int)(slot - g_table)) {
-      g_current = -2;  // in flight: answer still goes out, but no stats update
+      g_current = CUR_REPLACED;  // in flight: answer still goes out, but no stats update
     }
   }
   memset(slot, 0, sizeof(*slot));
@@ -174,6 +210,67 @@ int pickNext() {
   return -1;
 }
 
+// DTSU666 values are IEEE 754 floats, high word first, then scaled.
+float regFloat(const uint8_t* d, int index, float scale) {
+  const uint8_t* b = d + index * 4;
+  const uint32_t raw = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+  float v;
+  memcpy(&v, &raw, sizeof(v));
+  return v * scale;
+}
+
+void storeLocal(const uint8_t* f, uint16_t n) {
+  const LocalBlock& blk = LOCAL_BLOCKS[g_localBlock];
+  if (f[1] != 0x03 || n < 5u + blk.count * 2u || f[2] != blk.count * 2) {
+    g_mv.fails++;
+    return;
+  }
+  const uint8_t* d = f + 3;
+  switch (g_localBlock) {
+    case 0:
+      for (int k = 0; k < 3; k++) {
+        g_mv.uLL[k] = regFloat(d, k, 0.1f);
+        g_mv.uLN[k] = regFloat(d, 3 + k, 0.1f);
+        g_mv.i[k] = regFloat(d, 6 + k, 0.001f);
+      }
+      for (int k = 0; k < 4; k++) {
+        g_mv.p[k] = regFloat(d, 9 + k, 0.1f);
+        g_mv.q[k] = regFloat(d, 13 + k, 0.1f);
+      }
+      break;
+    case 1:
+      for (int k = 0; k < 4; k++) {
+        g_mv.pf[k] = regFloat(d, k, 0.001f);
+      }
+      break;
+    default:
+      g_mv.freq = regFloat(d, 0, 0.01f);
+      break;
+  }
+  g_mv.ok[g_localBlock] = true;
+  g_mv.okMs[g_localBlock] = millis();
+  g_mv.reads++;
+}
+
+bool anyUrgent() {
+  for (auto& e : g_table) {
+    if (e.used && e.urgent) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Modbus address of the meter: the one the inverter talks to, else the default.
+uint8_t meterAddr() {
+  for (auto& e : g_table) {
+    if (e.used && e.okCount) {
+      return e.req[0];
+    }
+  }
+  return METER_MODBUS_ADDR;
+}
+
 void finish() {
   g_state = State::Idle;
   g_idleSinceMs = millis();
@@ -200,8 +297,22 @@ void runBus() {
     }
     if (g_oneShot.active) {
       g_oneShot.active = false;
-      g_current = -1;
+      g_current = CUR_ONESHOT;
       startTransaction(g_oneShot.req, g_oneShot.len, g_oneShot.key);
+      return;
+    }
+    if (LOCAL_POLL_INTERVAL_MS && (uint32_t)(millis() - g_lastLocalMs) >= LOCAL_POLL_INTERVAL_MS &&
+        !anyUrgent()) {
+      g_lastLocalMs = millis();
+      g_localBlock = (g_localBlock + 1) % LOCAL_BLOCK_COUNT;
+      const LocalBlock& blk = LOCAL_BLOCKS[g_localBlock];
+      uint8_t req[8] = {meterAddr(), 0x03, (uint8_t)(blk.start >> 8), (uint8_t)blk.start,
+                        (uint8_t)(blk.count >> 8), (uint8_t)blk.count, 0, 0};
+      const uint16_t crc = mb::crc16(req, 6);
+      req[6] = crc & 0xFF;
+      req[7] = crc >> 8;
+      g_current = CUR_LOCAL;
+      startTransaction(req, sizeof(req), 0);
       return;
     }
     int i = pickNext();
@@ -222,18 +333,29 @@ void runBus() {
     const uint16_t n = g_port.length();
     if (!mb::frameValid(f, n)) {
       g_stats.busCrcErrors++;
+      if (g_current == CUR_LOCAL) {
+        g_mv.fails++;
+      }
       finish();
       return;
     }
     if (f[0] != g_curAddr || (f[1] & 0x7F) != g_curFc) {
       g_unexpected++;
+      if (g_current == CUR_LOCAL) {
+        g_mv.fails++;
+      }
       finish();
       return;
     }
     g_stats.busFrames++;
     g_lastOkMs = millis();
     g_everOk = true;
-    const uint8_t flags = g_current == -1 ? proto::FLAG_NOCACHE : 0;
+    if (g_current == CUR_LOCAL) {  // our own read: keep it, never send it
+      storeLocal(f, n);
+      finish();
+      return;
+    }
+    const uint8_t flags = g_current == CUR_ONESHOT ? proto::FLAG_NOCACHE : 0;
     if (!radio::send(proto::RSP, g_currentKey, f, n, flags) && n > radio::maxPayload()) {
       g_tooBig++;
     }
@@ -248,6 +370,9 @@ void runBus() {
 
   if ((uint32_t)(millis() - g_txMs) > METER_RESPONSE_TIMEOUT_MS) {
     g_stats.busTimeouts++;
+    if (g_current == CUR_LOCAL) {
+      g_mv.fails++;
+    }
     if (g_current >= 0) {
       Learned& e = g_table[g_current];
       e.failCount++;
@@ -299,17 +424,89 @@ void loop() {
   housekeeping();
 }
 
+namespace {
+
+// One value cell; "-" when the block is not read yet or older than 10 s.
+void valueCell(String& out, bool fresh, float v, int decimals) {
+  out += F("<td>");
+  if (fresh) {
+    out += String(v, decimals);
+  } else {
+    out += '-';
+  }
+  out += F("</td>");
+}
+
+bool blockFresh(int b) {
+  return g_mv.ok[b] && (uint32_t)(millis() - g_mv.okMs[b]) < 10000;
+}
+
+// Row: name, L1, L2, L3, total, description. total < 0: no total cell value.
+void phaseRow(String& out, const __FlashStringHelper* name, bool fresh, const float* l, const float* total,
+              int decimals, const __FlashStringHelper* desc) {
+  out += F("<tr><td>");
+  out += name;
+  out += F("</td>");
+  for (int k = 0; k < 3; k++) {
+    valueCell(out, fresh, l[k], decimals);
+  }
+  if (total) {
+    valueCell(out, fresh, *total, decimals);
+  } else {
+    out += F("<td></td>");
+  }
+  out += F("<td class=d>");
+  out += desc;
+  out += F("</td></tr>");
+}
+
+void appendMeterValues(String& out) {
+  const bool b0 = blockFresh(0), b1 = blockFresh(1), b2 = blockFresh(2);
+  out += F("<h3>Valori citite din contor (DTSU666)</h3><table><tr><th>mărime</th><th>L1</th><th>L2</th>"
+           "<th>L3</th><th>total</th><th>descriere</th></tr>");
+  phaseRow(out, F("U fază (V)"), b0, g_mv.uLN, nullptr, 1,
+           F("Tensiunea fiecărei faze față de nul. Normal 207-253 V, ideal în jur de 230 V."));
+  phaseRow(out, F("U între faze (V)"), b0, g_mv.uLL, nullptr, 1,
+           F("Tensiunea dintre faze: coloana L1 = L1-L2, L2 = L2-L3, L3 = L3-L1. Normal în jur de 400 V."));
+  phaseRow(out, F("I (A)"), b0, g_mv.i, nullptr, 2,
+           F("Curentul pe fiecare fază, măsurat prin clamele CT ale contorului. Valoarea depinde de raportul Ct "
+             "setat în contor; dacă diferă mult de un clește ampermetric, Ct e greșit."));
+  phaseRow(out, F("P (W)"), b0, g_mv.p + 1, g_mv.p, 0,
+           F("Puterea activă. Pozitiv = consum din rețea, negativ = injectare în rețea. Dacă o fază e negativă în "
+             "timp ce consumi din rețea, clama de pe faza aceea e întoarsă. Asta e valoarea pe care o folosește "
+             "invertorul."));
+  phaseRow(out, F("Q (var)"), b0, g_mv.q + 1, g_mv.q, 0,
+           F("Puterea reactivă (motoare, surse în comutație). Doar informativ."));
+  phaseRow(out, F("PF"), b1, g_mv.pf + 1, g_mv.pf, 3,
+           F("Factorul de putere, 0..1 (semnul urmează puterea). Aproape de 1 = sarcină rezistivă; valoare mică la "
+             "consum foarte mic e normală."));
+  out += F("<tr><td>frecvența (Hz)</td><td colspan=4>");
+  out += b2 ? String(g_mv.freq, 2) : String('-');
+  out += F("</td><td class=d>Frecvența rețelei. Normal 49,8-50,2 Hz.</td></tr></table>");
+  out += F("<small>Citite de bridge direct din contor, una din trei citiri pe secundă, adresa Modbus ");
+  out += meterAddr();
+  out += F("; nu se trimit invertorului. Citiri ok ");
+  out += g_mv.reads;
+  out += F(", eșuate ");
+  out += g_mv.fails;
+  out += F(". \"-\" = nu există o citire mai nouă de 10 s.</small>");
+}
+
+}  // namespace
+
 void statusHtml(String& out) {
   fillStats();
   status::appendStatsTable(out, "This node (meter side)", g_stats, true, 0xFFFFFFFFu);
-  out += F("<p>unexpected answers: ");
-  out += g_unexpected;
-  out += F(", too big for radio: ");
-  out += g_tooBig;
-  out += F("</p>");
+  out += F("<table>");
+  status::headerRow(out);
+  status::row(out, F("unexpected answers"), String(g_unexpected),
+              F("Răspunsuri de la contor cu altă adresă sau funcție decât cererea trimisă. Se aruncă. Ideal 0."));
+  status::row(out, F("too big for radio"), String(g_tooBig),
+              F("Răspunsuri prea mari pentru un pachet radio, care nu au putut fi trimise. Ideal 0."));
+  out += F("</table>");
 
   out += F("<h3>Requests learned from the inverter</h3><table><tr><th>addr</th><th>func</th><th>start</th>"
-           "<th>count</th><th>ok</th><th>fail</th><th>last ok</th></tr>");
+           "<th>count</th><th>ok</th><th>fail</th><th>last ok</th><th>descriere</th></tr>");
   const uint32_t now = millis();
   for (auto& e : g_table) {
     if (!e.used) {
@@ -332,9 +529,17 @@ void statusHtml(String& out) {
     out += e.failCount;
     out += e.okCount && (uint32_t)(now - e.lastOkMs) < 2000 ? F("</td><td class=ok>") : F("</td><td class=bad>");
     out += e.okCount ? status::formatAge(now - e.lastOkMs) : String(F("never"));
+    out += F("</td><td class=d>");
+    out += status::registerDescription(e.req[1], (e.req[2] << 8) | e.req[3], (e.req[4] << 8) | e.req[5]);
+    out += F(": întrebare învățată de la invertor (addr = adresa contorului, start / count = primul registru și "
+             "câte registre). ok / fail = de câte ori contorul a răspuns / nu a răspuns.");
     out += F("</td></tr>");
   }
   out += F("</table>");
+
+  if (LOCAL_POLL_INTERVAL_MS) {
+    appendMeterValues(out);
+  }
 
   status::appendStatsTable(out, "Peer (inverter side)", g_remote, g_remoteValid,
                            g_remoteValid ? (uint32_t)(millis() - g_remoteMs) : 0xFFFFFFFFu);
@@ -344,6 +549,31 @@ void statusJson(String& out) {
   fillStats();
   status::appendStatsJson(out, "local", g_stats, true);
   status::appendStatsJson(out, "peer", g_remote, g_remoteValid);
+  if (LOCAL_POLL_INTERVAL_MS && blockFresh(0)) {
+    out += F(",\"meter\":{\"u\":[");
+    for (int k = 0; k < 3; k++) {
+      out += String(g_mv.uLN[k], 1);
+      out += k < 2 ? ',' : ']';
+    }
+    out += F(",\"i\":[");
+    for (int k = 0; k < 3; k++) {
+      out += String(g_mv.i[k], 3);
+      out += k < 2 ? ',' : ']';
+    }
+    out += F(",\"p\":[");
+    for (int k = 0; k < 4; k++) {
+      out += String(g_mv.p[k], 1);
+      out += k < 3 ? ',' : ']';
+    }
+    out += F(",\"pf\":[");
+    for (int k = 0; k < 4; k++) {
+      out += String(g_mv.pf[k], 3);
+      out += k < 3 ? ',' : ']';
+    }
+    out += F(",\"hz\":");
+    out += String(g_mv.freq, 2);
+    out += '}';
+  }
 }
 
 }  // namespace node

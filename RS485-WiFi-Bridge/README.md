@@ -181,7 +181,12 @@ Minimul recomandat:
 | Router necesar | nu | da | nu, dar dacă există e folosit și el |
 | Dacă routerul cade | merge | contorul „dispare” | merge pe ESP-NOW |
 | Dacă ESP-NOW nu ajunge | nu merge | merge | merge prin router |
-| Pagina de stare | http://192.168.4.1/ (AP propriu) | IP-ul din router sau numele mDNS | ambele |
+| Pagina de stare | http://192.168.4.1/ (AP propriu) | IP-ul din router sau numele mDNS | ambele (AP-ul doar când e nevoie, vezi mai jos) |
+
+În DUAL, rețeaua proprie a plăcii (AP-ul `MeterBridge-INV` / `MeterBridge-MTR`) se **oprește singură**
+după ce placa e de 60 s conectată la router și vorbește cu perechea pe ESP-NOW; atunci intri pe pagină
+prin router. AP-ul **pornește la loc** imediat ce routerul cade, sau după 30 s fără legătură cu perechea.
+Dacă vrei AP-ul mereu pornit: `#define AP_AUTO_OFF 0` în `config_local.h`.
 
 Când plăcile sunt conectate la router (UDP sau DUAL), le găsești și după nume (mDNS):
 http://meterbridge-inv.local/ și http://meterbridge-mtr.local/. Pe Android browserul uneori nu
