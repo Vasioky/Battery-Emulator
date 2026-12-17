@@ -1,7 +1,9 @@
-; SSR-Driver-4CH v1.1 - isolation milling, V-bit 0.2 mm wide at 0.08 mm deep, 3 passes
+; SSR-Driver-4CH v1.1 - isolation milling, V-bit 0.2 mm wide at 0.08 mm deep (one pass), 3 passes
 ; Copper side UP. Origin X0 Y0 = bottom-left corner of the board outline (copper side view).
 ; Z0 = copper surface. Use a height map (Candle: Heightmap / bCNC: Autolevel), the copper
-; must be flat within 0.03 mm. Each gap is cleared 0.44 mm wide from every copper edge.
+; must be flat within 0.03 mm.
+; Each gap is cleared 0.44 mm wide from every copper edge.
+; Each path is cut at every depth before the bit lifts (no extra lifts).
 ; Ends with the labels engraved into the ground copper.
 G21
 G90

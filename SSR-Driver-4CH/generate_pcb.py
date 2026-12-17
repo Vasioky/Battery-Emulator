@@ -53,6 +53,12 @@ ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__
 ap.add_argument("--clearance", type=float, default=0.6, help="gap between copper of different nets, mm")
 ap.add_argument("--iso-tool", type=float, default=0.2, help="V-bit cutting width at --iso-depth, mm")
 ap.add_argument("--iso-depth", type=float, default=0.08, help="isolation milling depth, mm")
+ap.add_argument("--iso-step", type=float, default=0.0,
+                help="cut the isolation in steps of this depth (0 = all at once), mm")
+ap.add_argument("--nohm-depth", type=float, default=0.15,
+                help="depth of 1_isolation_no_heightmap.gcode (Z0 set once, no height map), mm")
+ap.add_argument("--nohm-step", type=float, default=0.05,
+                help="depth step of 1_isolation_no_heightmap.gcode, mm")
 ap.add_argument("--iso-passes", type=int, default=3, help="isolation passes around the copper")
 ap.add_argument("--iso-feed", type=float, default=250, help="isolation feed, mm/min")
 ap.add_argument("--drill", type=float, default=1.2, help="the one drill used for every hole, mm")
@@ -496,19 +502,49 @@ iso_paths = nearest_order(iso_paths)
 text_paths = nearest_order([pl for t in copper_text for pl in text_strokes(*t) if len(pl) > 1])
 milled = unary_union([LineString(r).buffer(args.iso_tool / 2) for r in iso_paths])
 cleared_w = args.iso_tool / 2 + (args.iso_passes - 1) * args.iso_tool * 0.6 + args.iso_tool / 2
-with open(os.path.join(OUT, "cnc", "1_isolation.gcode"), "w") as f:
-    cnc_header(f, f"isolation milling, V-bit {args.iso_tool} mm wide at {args.iso_depth} mm deep, {args.iso_passes} passes",
-               ["Copper side UP. Origin X0 Y0 = bottom-left corner of the board outline (copper side view).",
-                "Z0 = copper surface. Use a height map (Candle: Heightmap / bCNC: Autolevel), the copper",
-                f"must be flat within 0.03 mm. Each gap is cleared {cleared_w:.2f} mm wide from every copper edge.",
-                "Ends with the labels engraved into the ground copper."])
-    spindle_start(f)
-    for pl in iso_paths + text_paths:
-        f.write(f"G0 Z{SAFE_Z}\nG0 X{pl[0][0]:.3f} Y{pl[0][1]:.3f}\nG1 Z{-args.iso_depth:.3f} F60\n")
-        f.write(f"G1 X{pl[1][0]:.3f} Y{pl[1][1]:.3f} F{args.iso_feed:.0f}\n")
-        for x, y in pl[2:]:
-            f.write(f"G1 X{x:.3f} Y{y:.3f}\n")
-    f.write(f"G0 Z{SAFE_Z}\nM5\nG0 Z15\nG0 X0 Y0\nM2\n")
+
+def depth_steps(depth, step):
+    """[step, 2*step, ..., depth]; just [depth] when step is 0 or not smaller than depth."""
+    if step <= 0 or step >= depth:
+        return [depth]
+    n = math.ceil(depth / step - 1e-9)
+    return [round(depth * (k + 1) / n, 4) for k in range(n)]
+
+
+def write_isolation(name, depth, step, heightmap):
+    depths = depth_steps(depth, step)
+    steps_txt = " + ".join(f"{depths[0]:.3f}" for _ in depths) if len(depths) > 1 else "one pass"
+    if heightmap:
+        z_note = ["Z0 = copper surface. Use a height map (Candle: Heightmap / bCNC: Autolevel), the copper",
+                  "must be flat within 0.03 mm."]
+    else:
+        z_note = ["Z0 = copper surface, set ONCE in the middle of the board. NO height map: the board must be",
+                  f"flat within +-{max(depth - 0.07, 0.01):.2f} mm (double-sided tape under the whole board)."]
+    with open(os.path.join(OUT, "cnc", name), "w") as f:
+        cnc_header(f, f"isolation milling, V-bit {args.iso_tool} mm wide at {depth} mm deep ({steps_txt}), "
+                      f"{args.iso_passes} passes",
+                   ["Copper side UP. Origin X0 Y0 = bottom-left corner of the board outline (copper side view)."]
+                   + z_note
+                   + [f"Each gap is cleared {cleared_w:.2f} mm wide from every copper edge.",
+                      "Each path is cut at every depth before the bit lifts (no extra lifts).",
+                      "Ends with the labels engraved into the ground copper."])
+        spindle_start(f)
+        for pl in iso_paths + text_paths:
+            closed = len(pl) > 2 and math.dist(pl[0], pl[-1]) < 1e-6
+            pts = list(pl)
+            f.write(f"G0 Z{SAFE_Z}\nG0 X{pts[0][0]:.3f} Y{pts[0][1]:.3f}\n")
+            for d in depths:
+                f.write(f"G1 Z{-d:.3f} F60\n")
+                f.write(f"G1 X{pts[1][0]:.3f} Y{pts[1][1]:.3f} F{args.iso_feed:.0f}\n")
+                for x, y in pts[2:]:
+                    f.write(f"G1 X{x:.3f} Y{y:.3f}\n")
+                if not closed:  # open stroke: the next depth goes back the other way
+                    pts.reverse()
+        f.write(f"G0 Z{SAFE_Z}\nM5\nG0 Z15\nG0 X0 Y0\nM2\n")
+
+
+write_isolation("1_isolation.gcode", args.iso_depth, args.iso_step, True)
+write_isolation("1_isolation_no_heightmap.gcode", args.nohm_depth, args.nohm_step, False)
 
 # 2. drilling, one drill for everything (GRBL cannot re-zero Z during M0); bigger leads are opened up by hand
 pts = sorted([(W - x, y, d) for x, y, d in pth], key=lambda p: (round(p[1] / 5), p[0]))

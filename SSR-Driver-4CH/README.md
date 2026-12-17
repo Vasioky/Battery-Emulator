@@ -88,6 +88,10 @@ Toate fișierele sunt în [output/cnc/](output/cnc/) și se rulează **cu cuprul
    * Adâncime 0,08 mm, 3 treceri în jurul fiecărui traseu, apoi textele. Durează ~15 min.
    * **Verifică cu lupa** că s-a tăiat peste tot până la fibră, mai ales între picioarele tranzistorilor
      și între paduri. Dacă nu, coboară Z0 cu 0,02 mm și mai rulează o dată.
+   * **Fără heightmap:** `1_isolation_no_heightmap.gcode`. Același traseu, dar 0,15 mm adâncime, tăiat în
+     3 trepte de 0,05 mm. Între trepte freza nu se ridică, coboară direct la treapta următoare. Z0 îl pui o
+     singură dată, în mijlocul plăcii. Placa trebuie lipită pe toată suprafața și să fie plană în ±0,08 mm.
+     Durează ~45 min. Axa Z nu are voie să piardă pași: fișierul ridică freza de 222 de ori.
 4. **Găurirea:** `2_drill.gcode`
    * Montează **burghiul de 1,2 mm**, pune din nou Z0 pe cupru și rulează. Sunt 45 de găuri, toate de 1,2 mm,
      deci nu lărgești nimic de mână.
@@ -157,6 +161,8 @@ Padurile de GND au „spițe” (thermal relief), ca să se lipească ușor.
 pip install shapely pillow
 python generate_pcb.py                     # implicit: V-bit 0,2 mm, 0,08 mm adâncime, 3 treceri
 python generate_pcb.py --iso-depth 0.1     # dacă V-bit-ul tău taie mai îngust
+python generate_pcb.py --iso-step 0.04     # izolarea normală în trepte de 0,04 mm
+python generate_pcb.py --nohm-depth 0.12 --nohm-step 0.04   # varianta fără heightmap mai puțin adâncă
 ```
 
 Scriptul face singur verificarea DRC și a conexiunilor. Dacă ceva nu e în regulă, afișează `PROBLEMS:`.
