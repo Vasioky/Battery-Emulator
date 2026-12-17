@@ -207,6 +207,14 @@
 #define METER_MODBUS_ADDR 1
 #endif
 
+// Meter side: 1 when the meter shows import as negative power (grid cables on
+// the load side of the DTSU666). P / Q / PF change sign and the import / export
+// energies are swapped before they go to the inverter. Set it back to 0 when
+// the cables are moved to the right terminals.
+#ifndef METER_REVERSED
+#define METER_REVERSED 0
+#endif
+
 // ---- Link housekeeping -------------------------------------------------------
 #ifndef HELLO_INTERVAL_MS
 #define HELLO_INTERVAL_MS 1000

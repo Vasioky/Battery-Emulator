@@ -14,6 +14,7 @@
 #ifdef ROLE_METER_SIDE
 
 #include "log.h"
+#include "meter_sign.h"
 #include "modbus_rtu.h"
 #include "node.h"
 #include "radio.h"
@@ -59,6 +60,9 @@ constexpr LocalBlock LOCAL_BLOCKS[] = {
     {0x2000, 0x22},  // U L-L, U L-N, I, P, Q (17 floats)
     {0x202A, 0x08},  // PF total, L1..L3
     {0x2044, 0x02},  // frequency
+#if METER_REVERSED
+    {metersign::ENERGY_START, metersign::ENERGY_COUNT},  // import / export, to swap them
+#endif
 };
 constexpr int LOCAL_BLOCK_COUNT = sizeof(LOCAL_BLOCKS) / sizeof(LOCAL_BLOCKS[0]);
 
@@ -84,6 +88,8 @@ int g_current = -1;  // index in g_table, -1 = one-shot
 uint32_t g_currentKey = 0;
 uint8_t g_curAddr = 0;
 uint8_t g_curFc = 0;
+uint16_t g_curStart = 0;  // first register and count of the request in flight
+uint16_t g_curCount = 0;
 uint32_t g_txMs = 0;
 uint32_t g_idleSinceMs = 0;
 int g_rr = -1;
@@ -101,6 +107,13 @@ uint32_t g_tooBig = 0;
 MeterValues g_mv = {};
 int g_localBlock = 0;
 uint32_t g_lastLocalMs = 0;
+#if METER_REVERSED
+uint8_t g_energy[metersign::ENERGY_COUNT * 2];  // last raw import / export registers
+bool g_energyOk = false;
+// The inverter's energy question waits this long after a start for the first
+// g_energy; a meter that never answers that read must not look disconnected.
+constexpr uint32_t ENERGY_WAIT_MS = 15000;
+#endif
 
 uint16_t usedEntries() {
   uint16_t n = 0;
@@ -225,7 +238,20 @@ void storeLocal(const uint8_t* f, uint16_t n) {
     g_mv.fails++;
     return;
   }
+#if METER_REVERSED
+  if (blk.start == metersign::ENERGY_START) {
+    memcpy(g_energy, f + 3, sizeof(g_energy));
+    g_energyOk = true;
+    g_mv.reads++;
+    return;
+  }
+  uint8_t turned[256];
+  memcpy(turned, f + 3, blk.count * 2u);
+  metersign::reverse(turned, blk.start, blk.count, nullptr);
+  const uint8_t* d = turned;
+#else
   const uint8_t* d = f + 3;
+#endif
   switch (g_localBlock) {
     case 0:
       for (int k = 0; k < 3; k++) {
@@ -271,6 +297,23 @@ uint8_t meterAddr() {
   return METER_MODBUS_ADDR;
 }
 
+#if METER_REVERSED
+// Turns the answer in flight around. Returns false when it must not be sent yet.
+bool reverseAnswer(uint8_t* f, uint16_t n) {
+  if ((f[1] != 0x03 && f[1] != 0x04) || g_curCount == 0 || f[2] != g_curCount * 2 || n < 5u + g_curCount * 2u) {
+    return true;  // exception or something else: pass on as it is
+  }
+  if (metersign::touchesEnergy(g_curStart, g_curCount) && !g_energyOk && millis() < ENERGY_WAIT_MS) {
+    return false;
+  }
+  metersign::reverse(f + 3, g_curStart, g_curCount, g_energyOk ? g_energy : nullptr);
+  const uint16_t crc = mb::crc16(f, n - 2);
+  f[n - 2] = crc & 0xFF;
+  f[n - 1] = crc >> 8;
+  return true;
+}
+#endif
+
 void finish() {
   g_state = State::Idle;
   g_idleSinceMs = millis();
@@ -280,6 +323,8 @@ void startTransaction(const uint8_t* f, uint16_t n, uint32_t key) {
   g_currentKey = key;
   g_curAddr = f[0];
   g_curFc = f[1];
+  g_curStart = n >= 8 ? (f[2] << 8) | f[3] : 0;
+  g_curCount = n >= 8 ? (f[4] << 8) | f[5] : 0;
   g_port.send(f, n);
   g_txMs = millis();
   if (g_curAddr == 0) {  // Modbus broadcast: no answer expected
@@ -356,7 +401,17 @@ void runBus() {
       return;
     }
     const uint8_t flags = g_current == CUR_ONESHOT ? proto::FLAG_NOCACHE : 0;
-    if (!radio::send(proto::RSP, g_currentKey, f, n, flags) && n > radio::maxPayload()) {
+    const uint8_t* answer = f;
+    bool ready = true;
+#if METER_REVERSED
+    static uint8_t turned[mb::MAX_FRAME];
+    if (n <= sizeof(turned)) {
+      memcpy(turned, f, n);
+      ready = reverseAnswer(turned, n);
+      answer = turned;
+    }
+#endif
+    if (ready && !radio::send(proto::RSP, g_currentKey, answer, n, flags) && n > radio::maxPayload()) {
       g_tooBig++;
     }
     if (g_current >= 0) {
@@ -469,11 +524,11 @@ void appendMeterValues(String& out) {
   phaseRow(out, F("U între faze (V)"), b0, g_mv.uLL, nullptr, 1,
            F("Tensiunea dintre faze: coloana L1 = L1-L2, L2 = L2-L3, L3 = L3-L1. Normal în jur de 400 V."));
   phaseRow(out, F("I (A)"), b0, g_mv.i, nullptr, 2,
-           F("Curentul pe fiecare fază, măsurat prin clamele CT ale contorului. Valoarea depinde de raportul Ct "
-             "setat în contor; dacă diferă mult de un clește ampermetric, Ct e greșit."));
+           F("Curentul pe fiecare fază. La contorul legat direct (5(80)A) Ct trebuie să fie 1; la cel cu clame depinde "
+             "de raportul Ct. Dacă diferă mult de un clește ampermetric, Ct e greșit."));
   phaseRow(out, F("P (W)"), b0, g_mv.p + 1, g_mv.p, 0,
            F("Puterea activă. Pozitiv = consum din rețea, negativ = injectare în rețea. Dacă o fază e negativă în "
-             "timp ce consumi din rețea, clama de pe faza aceea e întoarsă. Asta e valoarea pe care o folosește "
+             "timp ce consumi din rețea, faza aceea e legată invers. Asta e valoarea pe care o folosește "
              "invertorul."));
   phaseRow(out, F("Q (var)"), b0, g_mv.q + 1, g_mv.q, 0,
            F("Puterea reactivă (motoare, surse în comutație). Doar informativ."));
@@ -485,7 +540,13 @@ void appendMeterValues(String& out) {
   out += F("</td><td class=d>Frecvența rețelei. Normal 49,8-50,2 Hz.</td></tr></table>");
   out += F("<small>Citite de bridge direct din contor, una din trei citiri pe secundă, adresa Modbus ");
   out += meterAddr();
-  out += F("; nu se trimit invertorului. Citiri ok ");
+  out += F("; nu se trimit invertorului. ");
+#if METER_REVERSED
+  out += F("<b>Sens inversat din firmware (METER_REVERSED)</b>: contorul e legat invers, iar aici și la invertor "
+           "ajunge semnul corect. Ecranul contorului arată în continuare pe dos. Energie import / export: ");
+  out += g_energyOk ? F("schimbate între ele. ") : F("încă necitite. ");
+#endif
+  out += F("Citiri ok ");
   out += g_mv.reads;
   out += F(", eșuate ");
   out += g_mv.fails;
@@ -572,6 +633,18 @@ void statusJson(String& out) {
     }
     out += F(",\"hz\":");
     out += String(g_mv.freq, 2);
+    out += METER_REVERSED ? F(",\"reversed\":true") : F(",\"reversed\":false");
+#if METER_REVERSED
+    out += F(",\"energyOk\":");
+    out += g_energyOk ? F("true") : F("false");
+    if (g_energyOk) {  // raw meter counters, before the swap
+      out += F(",\"rawImpExpKwh\":[");
+      out += String(regFloat(g_energy, 0, 1.0f), 2);
+      out += ',';
+      out += String(regFloat(g_energy, metersign::ENERGY_HALF / 2, 1.0f), 2);
+      out += ']';
+    }
+#endif
     out += '}';
   }
 }

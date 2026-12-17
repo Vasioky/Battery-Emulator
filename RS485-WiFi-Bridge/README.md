@@ -316,8 +316,10 @@ Paginile din acest README sunt numerele din vizualizatorul PDF (cu 1 mai mari de
    * pe pagina **MTR**: apar cererile învățate (adresa 1, funcția 0x03, registre `0x2000…`) cu „ok” care crește
      și „last ok” verde;
    * pe ecranul Deye apar puterile de rețea măsurate de contor.
-5. **Verifică semnul:** când consumi din rețea, Deye trebuie să arate import. Dacă arată invers, o fază sau toate
-   au CT-ul întors.
+5. **Verifică semnul:** când consumi din rețea, Deye trebuie să arate import (săgeata vine dinspre rețea). Dacă arată
+   invers, o fază sau toate au CT-ul întors. La contorul legat direct, 5(80)A, fără clame, rețeaua a intrat pe partea
+   de ieșire: se mută cablurile (rețeaua la 1/4/7, casa la 3/6/9), sau pui `#define METER_REVERSED 1` în
+   `config_local.h` și reîncarci placa de la contor. **Nu le face pe amândouă**, că semnul se întoarce la loc.
 6. Fă un **test de cădere a legăturii**: scoate din priză placa de la contor. După ~2 s invertorul trebuie să
    raporteze contorul ca lipsă/eroare de comunicație. Notează cum se comportă invertorul tău în situația asta.
    Manualul nu o descrie, iar asta e situația „cablu rupt”.
